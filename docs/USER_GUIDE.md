@@ -141,6 +141,18 @@ interpFlood(workspace, "output/threshold_filtered.shp", "threshold", "output/rs_
 postProcess("output/flood.tif", "output/flood_clean.tif", minObject=100, minHoleSize=10000)
 ```
 
+**Alternative: one automatic threshold.** `valleyThreshold` replaces steps 3–7.
+It also writes `flood.tif`, so use another folder if you want to keep both maps:
+
+```python
+import os
+from fimsens.raw import valleyThreshold
+
+os.makedirs("output_valley", exist_ok=True)
+valleyThreshold("output_valley/", "output/rs_band.tif")
+postProcess("output_valley/flood.tif", "output_valley/flood_clean.tif")
+```
+
 ### Step 3 — Commission error filtering
 
 ```python
@@ -402,6 +414,33 @@ regionGrow(workspace, seed_image_path, grow_image_path, threshold)
 | Optical NIR 0–1 | `0.10` | Water reflectance in NIR is typically below 0.1. Optical imagery is downloaded as reflectance [0–1], not dB. |
 
 If the region grow produces too little water, increase the threshold (less negative for dB). If it over-grows into dark non-water areas, decrease it.
+
+#### `valleyThreshold` — One automatic threshold (alternative)
+
+```python
+valleyThreshold(workspace, image, bins=256, smooth=3.0, min_depth=0.1)
+```
+
+Takes the first deep valley of the image histogram, counted from the dark end, as
+the threshold for the whole scene; pixels below it are water. Writes `flood.tif` in
+the same format as `interpFlood`, writes `valley_histogram.csv`, and returns the
+threshold. It replaces `regionGrow` → … → `interpFlood`; continue with `postProcess`.
+
+This is the initial threshold of [Kordelas et al. (2018)](https://doi.org/10.3390/rs10060910), which was developed on the SWIR band of
+Sentinel-2. FIMsens applies it to VV (dB) or NIR. The article does not define "deep",
+so the parameters below are FIMsens choices. The article's later local refinement is
+not included.
+
+| Parameter | Default | Guidance |
+|---|---|---|
+| `image` | — | `rs_band.tif` from `imagePrep`: VV in dB, or NIR reflectance. |
+| `bins` | `256` | Number of histogram bins between the 0.1 and 99.9 percentiles. |
+| `smooth` | `3.0` | Gaussian smoothing of the histogram, in bins. Raise if a ripple is taken for a valley. |
+| `min_depth` | `0.1` | Depth of the valley as a share of the height of the lower peak beside it. Lower to accept a shallower valley. |
+
+If there is no such valley, the function raises `ValueError` and writes no flood map.
+This happens when water covers little of the scene, or when water and land values
+overlap. Use the local thresholds then.
 
 #### `postProcess` — Morphological cleanup
 

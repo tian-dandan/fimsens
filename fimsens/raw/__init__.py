@@ -12,10 +12,12 @@ Pipeline
 7. postprocess  : morphological clean-up of binary flood map
 8. idw2flood    : IDW interpolation of threshold surface → flood map
 
+Alternative to steps 3-6 and 8: valley, one automatic threshold for the scene.
+
 Public functions
 ----------------
 imagePrep, leeFilt, region_split, bimodalFit, filterOutliers,
-regionGrow, postProcess, interpFlood
+regionGrow, postProcess, interpFlood, valleyThreshold
 """
 
 from .._deps import helpful_import
@@ -29,6 +31,7 @@ with helpful_import("raw"):
     from .rgrow import regionGrow
     from .postprocess import postProcess
     from .idw2flood import interpFlood
+    from .valley import valleyThreshold
 
 __all__ = [
     "imagePrep",
@@ -39,4 +42,5 @@ __all__ = [
     "regionGrow",
     "postProcess",
     "interpFlood",
+    "valleyThreshold",
 ]

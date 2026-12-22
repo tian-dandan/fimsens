@@ -8,6 +8,12 @@ Check this file before upgrading a production environment to a new tag.
 
 ## [Unreleased]
 
+### Added
+- **`fimsens.raw.valleyThreshold`**: an alternative to the local thresholds in
+  Stage 2. It uses one automatic threshold for the whole scene, the first deep valley
+  of the VV or NIR histogram, after the initial threshold of
+  [Kordelas et al. (2018)](https://doi.org/10.3390/rs10060910). The default method is unchanged.
+
 ### Planned
 - Programmatic scene-selection strategy for batch processing (nearest to flood
   peak, highest coverage, lowest cloud) — currently selection is only available

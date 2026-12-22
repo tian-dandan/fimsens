@@ -90,6 +90,10 @@ Run the functions in this order; each one needs the output of an earlier one:
 `region_split` works on the 0/1 water map from `regionGrow` (`water_connect.tif`),
 not on the image.
 
+A shorter alternative uses one automatic threshold for the whole scene (section 2.9):
+
+`leeFilt` → `imagePrep` → `valleyThreshold` → `postProcess`
+
 ### 2.1 Lee speckle filter
 
 | Parameter | Default | When to change |
@@ -161,6 +165,23 @@ If the grow is **over-extending** into non-water areas (dark roads, shadows): lo
 
 Pixels outside the image (no-data, 255 in `flood.tif`) are not counted as water;
 they are 0 in the output.
+
+### 2.9 Alternative: one automatic threshold (`valleyThreshold`)
+
+| Parameter | Default | When to change |
+|---|---|---|
+| `bins` | `256` | Rarely. |
+| `smooth` | `3.0` | Raise to `5` if a small ripple in the histogram is taken for the valley. |
+| `min_depth` | `0.1` | Lower to `0.05` if you can see a valley in `valley_histogram.csv` but the function finds none. Raise to `0.2` to accept only clear valleys. |
+
+| | Local thresholds (SLAT) | `valleyThreshold` |
+|---|---|---|
+| Threshold | varies over the scene | one for the whole scene |
+| You must supply | a growth threshold and a permanent-water map | nothing |
+| Works when | some tiles mix water and land | the whole-scene histogram has two separate peaks |
+| Suits | large or varied scenes, little water | a quick first map, or a check on SLAT |
+
+If the function reports that there is no valley, use the local thresholds.
 
 ---
 
@@ -311,7 +332,8 @@ n_points = 100
 | `02_raw/regions.shp` | 2 | Tiles used for threshold fitting |
 | `02_raw/threshold.shp`, `threshold_filtered.shp` | 2 | Threshold per tile, before and after outlier removal |
 | `02_raw/threshold_idw.tif` | 2 | Spatially varying threshold surface |
-| `02_raw/flood.tif` | 2 | Flood map from the local thresholds (0/1; 255 = outside the image) |
+| `02_raw/flood.tif` | 2 | Flood map from the local thresholds, or from `valleyThreshold` (0/1; 255 = outside the image) |
+| `02_raw/valley_histogram.csv` | 2 | Histogram used by `valleyThreshold` (only with that method) |
 | `02_raw/flood_clean.tif` | 2 | Post-processed binary flood map |
 | `03_filter/object_attributes.csv` | 3 | Per-object morphometric + elevation attributes |
 | `03_filter/object_predict.csv` | 3 | Per-object filter results (predict values 0–7) |

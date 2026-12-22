@@ -65,7 +65,8 @@ image, it estimates thresholds at multiple local scales, because water does not
 look the same everywhere: a wide smooth water body gives a very different signal
 from shallow water, narrow channels, flooded vegetation or wind-roughened
 surfaces. The output is the directly observable portion of the flood — starting
-evidence, not an answer.
+evidence, not an answer. A simpler alternative, `valleyThreshold`, takes one
+automatic threshold for the whole image from its histogram.
 
 **3 · Assessment** (`fimsens.filter`) — The **FOR-Filter** asks whether each
 detected flood *object* makes physical sense, judging whole objects rather than
