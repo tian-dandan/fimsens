@@ -47,7 +47,7 @@ command that installs it.
 For testing a specific version without a working copy:
 
 ```bash
-pip install git+https://github.com/tian-dandan/fimsens@v1.0.1
+pip install git+https://github.com/tian-dandan/fimsens@v1.0.2
 ```
 
 The conda environment is still required first — this replaces only the last step
@@ -289,7 +289,7 @@ and the full scene ID.
 | `"NASADEM 30m"` | 30 m | Reprocessed SRTM; slightly improved accuracy. |
 | `"Copernicus GLO-30"` | 30 m | Best global accuracy; recommended where available. |
 | `"ALOS AW3D30 30m"` | 30 m | Good in vegetated or mountainous terrain. |
-| `"USGS 3DEP 10m"` | 10 m | USA only; complete coverage. Best choice for most US studies. |
+| `"USGS 3DEP 10m"` | 10 m | 48 states, Hawaii and US territories; Alaska in part. Best choice for most US studies. |
 | `"USGS 3DEP 1m"` | 1 m | USA only; highest resolution, incomplete coverage, large files. |
 
 ---
@@ -583,5 +583,5 @@ MIT License — see [LICENSE](../LICENSE) for details.
 If you use FIMsens in your research, please cite:
 
 > Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
-> depth mapping* (Version 1.0.1) [Computer software].
+> depth mapping* (Version 1.0.2) [Computer software].
 > https://github.com/tian-dandan/fimsens

@@ -123,7 +123,7 @@ command that installs it.
 For testing a specific version without a working copy:
 
 ```bash
-pip install git+https://github.com/tian-dandan/fimsens@v1.0.1
+pip install git+https://github.com/tian-dandan/fimsens@v1.0.2
 ```
 
 The conda environment is still required first — this replaces only the last step
@@ -283,6 +283,7 @@ idw2Flood1(
 
 | Version | In short |
 |---|---|
+| **1.0.2** | Current US elevation data (USGS 3DEP 10 m) |
 | **1.0.1** | More robust water-level estimation |
 | **1.0.0** | More realistic reconstruction: water bodies that are not connected no longer affect each other. Leaner downloads |
 | **0.2.0** | First public release of the complete workflow |
@@ -300,7 +301,7 @@ If you use FIMsens in your research, please cite it. GitHub renders a
 "Cite this repository" button from `CITATION.cff`, which also produces BibTeX.
 
 > Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
-> depth mapping* (Version 1.0.1) [Computer software].
+> depth mapping* (Version 1.0.2) [Computer software].
 > https://github.com/tian-dandan/fimsens
 
 <!-- Replace with the archived release once a Zenodo DOI exists, and with the

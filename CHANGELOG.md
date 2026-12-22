@@ -8,14 +8,6 @@ Check this file before upgrading a production environment to a new tag.
 
 ## [Unreleased]
 
-### Documentation
-
-- The example notebook now maps one event from start to end with one Sentinel-1
-  image (Goldsboro, NC, October 2016) and keeps the output of every step. It
-  runs without clicking; choosing scenes on a map is optional.
-- The examples pass `reference_df` to `rule4_filter_by_distance`, so the distance
-  is measured to the edge of the large flood objects instead of their centre.
-
 ### Planned
 - Programmatic scene-selection strategy for batch processing (nearest to flood
   peak, highest coverage, lowest cloud) — currently selection is only available
@@ -26,6 +18,28 @@ Check this file before upgrading a production environment to a new tag.
   with backwards-compatible aliases.
 - Small test chip under `examples/data/` so the pipeline can be run without a
   Google Earth Engine account.
+
+---
+
+## [1.0.2] — 2026-12-22
+
+### Changed
+
+- **`USGS 3DEP 10m` now comes from `USGS/3DEP/10m_collection`.** Earth Engine
+  has deprecated `USGS/3DEP/10m`. The name to use in FIMsens is unchanged, but
+  elevations can differ where USGS has newer surveys, so download the DEM again
+  rather than mixing old and new files. In Goldsboro, NC, 9 % of the pixels
+  differ by more than 0.5 m; the new data agree better with the state's 5 ft DEM
+  (mean absolute difference 0.16 m instead of 0.30 m). The flooded area there
+  stays the same and the mean depth falls from 1.38 to 1.18 m.
+
+### Documentation
+
+- The example notebook now maps one event from start to end with one Sentinel-1
+  image (Goldsboro, NC, October 2016) and keeps the output of every step. It
+  runs without clicking; choosing scenes on a map is optional.
+- The examples pass `reference_df` to `rule4_filter_by_distance`, so the distance
+  is measured to the edge of the large flood objects instead of their centre.
 
 ---
 

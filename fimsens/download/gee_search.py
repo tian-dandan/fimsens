@@ -32,7 +32,7 @@ DEM_CATALOG: Dict[str, dict] = {
     "NASADEM 30m":        {"id": "NASA/NASADEM_HGT/001",    "type": "image",      "band": "elevation", "scale": 30},
     "ALOS AW3D30 30m":    {"id": "JAXA/ALOS/AW3D30/V3_2",  "type": "collection", "band": "DSM",       "scale": 30},
     "Copernicus GLO-30":  {"id": "COPERNICUS/DEM/GLO30",    "type": "collection", "band": "DEM",       "scale": 30},
-    "USGS 3DEP 10m":      {"id": "USGS/3DEP/10m",          "type": "image",      "band": "elevation", "scale": 10},
+    "USGS 3DEP 10m":      {"id": "USGS/3DEP/10m_collection", "type": "collection", "band": "elevation", "scale": 10},
     "USGS 3DEP 1m":       {"id": "USGS/3DEP/1m",           "type": "collection", "band": "elevation", "scale": 1},
 }
 

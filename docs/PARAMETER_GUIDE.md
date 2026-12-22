@@ -73,7 +73,7 @@ Choose the DEM based on your study area. The DEM is used in all downstream stage
 | `'NASADEM 30m'` | Global | 30 m | Slightly improved accuracy over SRTM in many areas |
 | `'Copernicus GLO-30'` | Global | 30 m | Best global accuracy; recommended when available |
 | `'ALOS AW3D30 30m'` | Global | 30 m | DSM (includes vegetation canopy height); use in areas with dense forest if SRTM is void-filled |
-| `'USGS 3DEP 10m'` | USA only | 10 m | Best option for flood mapping in the contiguous USA, Hawaii, or Alaska |
+| `'USGS 3DEP 10m'` | USA only | 10 m | Best option for flood mapping in the contiguous USA and Hawaii; Alaska is covered in part |
 | `'USGS 3DEP 1m'` | USA only (sparse) | 1 m | Lidar-derived; highest accuracy but large file size and incomplete coverage |
 
 > Use a higher-resolution DEM if available — depth estimation accuracy depends directly on DEM quality.
