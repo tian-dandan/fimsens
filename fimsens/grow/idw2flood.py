@@ -17,6 +17,7 @@ import numpy as np
 import pyproj
 from scipy import ndimage
 
+from .flood_lwse import flood_mask
 from .units import check_max_points, connected_units, idw_by_unit
 
 
@@ -121,45 +122,55 @@ def reproject_shapefile(input_shapefile, snap_raster_file, output_shapefile):
 
 def _region_grow(seed_mask, dem, lwse):
     """
-    Seeds plus every pixel 8-connected to one through pixels with DEM < LWSE.
+    Seeds plus every pixel 4-connected to one through pixels with DEM < LWSE.
 
     DEM no-data (NaN) never floods.
     """
     with np.errstate(invalid="ignore"):
-        labels, n = ndimage.label(seed_mask | (dem < lwse), structure=np.ones((3, 3), dtype=int))
+        labels, n = ndimage.label(seed_mask | (dem < lwse))
     wet = np.zeros(n + 1, dtype=bool)
     wet[np.unique(labels[seed_mask])] = True
     wet[0] = False
     return wet[labels]
 
 
-def _single_surface(points_path, field, surface_path, geotransform, projection, shape,
-                    power, max_points):
+def _seed_mask(flood_path, flood_class, aligned_path, geotransform, projection, shape):
     """
-    One IDW surface across all points, written to *surface_path*.
+    Closed flood map (see flood_lwse.flood_mask) on the DEM grid, as boolean.
+    Also written to *aligned_path* (0/1).
+    """
+    source = gdal.Open(flood_path)
+    band = source.GetRasterBand(1)
+    flood, nodata = band.ReadAsArray(), band.GetNoDataValue()
+    valid = np.ones(flood.shape, dtype=bool) if nodata is None else flood != nodata
+    closed = gdal.GetDriverByName('MEM').Create(
+        '', source.RasterXSize, source.RasterYSize, 1, gdal.GDT_Byte)
+    closed.SetGeoTransform(source.GetGeoTransform())
+    closed.SetProjection(source.GetProjection())
+    closed.GetRasterBand(1).WriteArray(flood_mask(flood == flood_class, valid).astype(np.uint8))
 
-    All points: gdal.Grid, exactly as before 1.0.0. Nearest points: our own
-    search, because GDAL's ``invdist`` silently ignores max_points unless a
-    search radius is set as well.
-    """
-    max_points = check_max_points(max_points)
     x0, dx, _, y0, _, dy = geotransform
     rows, cols = shape
-    if max_points is None:
-        ds = gdal.Grid(surface_path, points_path, format='GTiff',
-                       outputBounds=[x0, y0 + rows * dy, x0 + cols * dx, y0],
-                       width=cols, height=rows, outputType=gdal.GDT_Float32,
-                       algorithm=f'invdist:power={power}:smoothing=0.0', zfield=field)
-        surface = ds.GetRasterBand(1).ReadAsArray()
-        ds = None
-        return surface
+    aligned = gdal.Warp(aligned_path, closed, format='GTiff', dstSRS=projection,
+                        outputBounds=[x0, y0 + rows * dy, x0 + cols * dx, y0],
+                        width=cols, height=rows, resampleAlg=gdal.GRA_NearestNeighbour)
+    return aligned.GetRasterBand(1).ReadAsArray() == 1
+
+
+def _single_surface(points_path, field, surface_path, geotransform, projection, shape,
+                    power, max_points):
+    """One IDW surface across all points, written to *surface_path*."""
+    x0, dx, _, y0, _, dy = geotransform
     points = gpd.read_file(points_path)
-    points = points[np.isfinite(points[field])]
+    points = points[np.isfinite(points[field])]       # outliers have no LWSE_new
+    if points.empty:
+        raise ValueError(f"No valid {field} value in {points_path}.")
     # distances are measured from pixel centres
     yx = np.column_stack([(y0 - points.geometry.y) - abs(dy) / 2,
                           (points.geometry.x - x0) - abs(dx) / 2])
     surface = idw_by_unit(np.zeros(shape, np.int32), np.array([0]), np.array([len(points)]), yx,
-                          points[field].to_numpy(dtype=float), (abs(dy), abs(dx)), power, max_points)
+                          points[field].to_numpy(dtype=float), (abs(dy), abs(dx)), power,
+                          check_max_points(max_points))
     _write_raster(surface_path, surface, geotransform, projection, gdal.GDT_Float32)
     return surface
 
@@ -188,7 +199,7 @@ def _surface_by_unit(fcName, fieldName, dem, seed_mask, geotransform, projection
         seed_x, seed_y = to_dem.transform(seed_x, seed_y)
         points = points.to_crs(projection)
 
-    objects, _ = ndimage.label(seed_mask, structure=np.ones((3, 3), dtype=int))
+    objects, _ = ndimage.label(seed_mask)          # 4-connected
     x0, dx, _, y0, _, dy = geotransform
     rows, cols = objects.shape
     r = np.floor((seed_y - y0) / dy).astype(int)
@@ -216,10 +227,10 @@ def _surface_by_unit(fcName, fieldName, dem, seed_mask, geotransform, projection
                                           level=points[source])
     surface, unit, used = connected_units(
         dem, objects, table, pixel_size=(abs(dy), abs(dx)), tolerance=tolerance,
-        power=power, k_neighbors=k_neighbors, replace_outliers=fieldName != 'LWSE',
+        power=power, k_neighbors=k_neighbors, exclude_outliers=fieldName != 'LWSE',
         max_points=max_points)
 
-    for name in ('unit', 'spill', 'capped', 'level_used'):
+    for name in ('unit', 'spill', 'capped', 'outlier', 'level_used'):
         points[name] = used[name]
     points.to_file(points_path)
     _write_raster(surface_path, surface, geotransform, projection, gdal.GDT_Float32,
@@ -228,12 +239,13 @@ def _surface_by_unit(fcName, fieldName, dem, seed_mask, geotransform, projection
         _write_raster(unit_path, unit, geotransform, projection, gdal.GDT_Int32, nodata=-1)
     print(f"  {int(used['unit'].max()) + 1} hydraulically connected units; "
           f"{int((used['unit'] == 0).sum())} of {len(used)} LWSE points in the main unit, "
-          f"{int(used['capped'].sum())} capped at a spill elevation.")
+          f"{int(used['capped'].sum())} capped at a spill elevation, "
+          f"{int(used['outlier'].sum())} excluded as outliers.")
     return surface
 
 
 def idw2Flood(fcName, fieldName, demName, outRaster, idw_temp, output_shapefile,
-              max_points=12, power=3.0):
+              max_points=5, power=2.0):
     """
     IDW interpolation of LWSE → flood depth raster (LWSE − DEM, NaN where LWSE < DEM).
 
@@ -246,18 +258,12 @@ def idw2Flood(fcName, fieldName, demName, outRaster, idw_temp, output_shapefile,
     outRaster        : str   Output flood depth GeoTIFF path.
     idw_temp         : str   Temporary IDW raster path.
     output_shapefile : str   Temporary reprojected shapefile path.
-    max_points       : int   Nearest points used at each pixel. Default 12. Raise
+    max_points       : int   Nearest points used at each pixel. Default 5. Raise
                              it for a smoother surface; lower it to keep the surface
                              more local. None (or 0) uses all points.
     power            : float IDW distance-decay exponent for the LWSE surface.
-                             Default 3.0. Higher (4-5) makes the surface follow
-                             individual LWSE points closely, useful in
-                             topographically complex terrain; lower (2) gives a
-                             smoother, more regionally averaged surface, better
-                             for flat floodplains.
-                             Note: the THRESHOLD interpolation in
-                             fimsens.raw.interpFlood defaults to 2.0 — the two
-                             are intentionally different, not a typo.
+                             Default 2.0. Raise it to make the surface follow
+                             the nearest LWSE point more closely.
     """
     dem = gdal.Open(demName)
     demData = _read_dem(dem)
@@ -289,7 +295,7 @@ def idw2Flood(fcName, fieldName, demName, outRaster, idw_temp, output_shapefile,
 
 def idw2Flood1(fcName, demName, floodSeedRaster, idw_temp, outRaster, outClassRaster,
                output_shapefile, alignedSeedRaster,
-               fieldName='LWSE_new', max_points=12, power=3.0, flood_class=1,
+               fieldName='LWSE_new', max_points=5, power=2.0, flood_class=1,
                by_unit=True, tolerance=0.5, k_neighbors=5, outUnitRaster=None):
     """
     LWSE surface + region-grow → flood depth map and 3-class classification raster.
@@ -298,8 +304,11 @@ def idw2Flood1(fcName, demName, floodSeedRaster, idw_temp, outRaster, outClassRa
     connected unit, so a pond on high ground keeps its own level and neither
     raises the valley water surface nor is lowered by it. The method is
     described in :mod:`fimsens.grow.units`. ``by_unit=False`` interpolates one
-    surface across all water bodies; together with ``max_points=None`` it
-    reproduces versions before 1.0.0.
+    surface across all water bodies.
+
+    The seeds are the flood map after the same closing (3 x 3) that
+    generate_lwse_layers() applies; water spreads between pixels that share an
+    edge.
 
     Class values in outClassRaster:
         1 = seed flood (confirmed)
@@ -325,28 +334,24 @@ def idw2Flood1(fcName, demName, floodSeedRaster, idw_temp, outRaster, outClassRa
     output_shapefile  : str   Output path of the LWSE points in the DEM's CRS.
                               With by_unit=True it also holds, per point, the
                               ``unit``, the ``spill`` elevation, whether the
-                              level was ``capped`` and the ``level_used``.
+                              level was ``capped`` or the point an ``outlier``,
+                              and the ``level_used``.
     alignedSeedRaster : str   Temporary aligned seed raster path.
     fieldName         : str   Field holding LWSE values. Default 'LWSE_new',
                               the outlier-filtered version. Use 'LWSE' to
                               compare against the raw estimate.
                               With by_unit=True, 'LWSE_new' means: take 'LWSE'
-                              and replace outliers within each unit. The column
-                              itself is not read, because its replacements mix
-                              points of different water bodies.
-    max_points        : int   Nearest points used at each pixel. Default 12. Raise
+                              and exclude the outliers of each unit. The column
+                              itself is not read, because its outliers were
+                              judged among points of different water bodies.
+    max_points        : int   Nearest points used at each pixel. Default 5. Raise
                               it for a smoother surface; lower it to keep the surface
                               more local. None (or 0) uses all points. With
                               by_unit=True only points of the pixel's own unit
                               count.
     power             : float IDW distance-decay exponent for the LWSE surface.
-                              Default 3.0. Higher (4-5) follows individual LWSE
-                              points closely, useful in complex terrain; lower
-                              (2) gives a smoother regional surface, better for
-                              flat floodplains.
-                              Note: fimsens.raw.interpFlood interpolates a
-                              different surface and defaults to 2.0 — the two
-                              are intentionally different, not a typo.
+                              Default 2.0. Raise it to make the surface follow
+                              the nearest LWSE point more closely.
     flood_class       : int   Pixel value in floodSeedRaster that marks seeds (default 1).
     by_unit           : bool  Interpolate within hydraulically connected units.
                               Default True.
@@ -356,7 +361,8 @@ def idw2Flood1(fcName, demName, floodSeedRaster, idw_temp, outRaster, outClassRa
                               roads and levees that have culverts or bridges in
                               reality; 0 splits floodplains at every
                               embankment in the DEM.
-    k_neighbors       : int   Neighbours for outlier replacement within a unit.
+    k_neighbors       : int   Neighbours a point is compared with to find
+                              outliers within its unit.
                               Default 5.
     outUnitRaster     : str   Optional output raster of unit numbers (0 = main
                               unit, -1 = no data).
@@ -377,28 +383,8 @@ def idw2Flood1(fcName, demName, floodSeedRaster, idw_temp, outRaster, outClassRa
     _require_north_up(geotransform, demName, "idw2Flood1")
     cols, rows = dem.RasterXSize, dem.RasterYSize
 
-    min_x = geotransform[0]
-    max_x = min_x + cols * geotransform[1]
-    max_y = geotransform[3]
-    min_y = max_y + rows * geotransform[5]
-    out_bounds = [min_x, min_y, max_x, max_y]
-
-    warp_options = gdal.WarpOptions(
-        format='GTiff',
-        dstSRS=dem_proj,
-        outputBounds=out_bounds,
-        width=cols,
-        height=rows,
-        resampleAlg=gdal.GRA_NearestNeighbour,
-        dstNodata=9999,
-    )
-    gdal.Warp(alignedSeedRaster, floodSeedRaster, options=warp_options)
-
-    floodSeedDS = gdal.Open(alignedSeedRaster)
-    floodSeed = floodSeedDS.GetRasterBand(1).ReadAsArray()
-    floodSeedDS = None
-
-    seed_mask = floodSeed == flood_class
+    seed_mask = _seed_mask(floodSeedRaster, flood_class, alignedSeedRaster, geotransform,
+                           dem_proj, (rows, cols))
 
     if by_unit:
         lwse = _surface_by_unit(

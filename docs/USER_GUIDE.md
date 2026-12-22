@@ -47,7 +47,7 @@ command that installs it.
 For testing a specific version without a working copy:
 
 ```bash
-pip install git+https://github.com/tian-dandan/fimsens@v1.0.0
+pip install git+https://github.com/tian-dandan/fimsens@v1.0.1
 ```
 
 The conda environment is still required first — this replaces only the last step
@@ -202,8 +202,8 @@ idw2Flood1(
     outClassRaster="output/FloodClass.tif",
     output_shapefile="output/reprojected.shp",
     alignedSeedRaster="output/aligned_seed.tif",
-    max_points=12,                          # nearest points per pixel; None = all
-    power=3.0,
+    max_points=5,                           # nearest points per pixel; None = all
+    power=2.0,
     tolerance=0.5,                          # m; see "Connected units" below
     outUnitRaster="output/units.tif",       # optional, to inspect the units
 )
@@ -514,48 +514,54 @@ filt.rule4_filter_by_distance(distance_threshold='auto', n_init=50, reference_df
 
 ```python
 generate_lwse_layers(input_image, dem_path, output_boundary_path, output_centroid_path,
-                     n_points=200, min_pixels=20, k_neighbors=5)
+                     n_points=200, min_pixels=20, k_neighbors=5, add_std=True)
 ```
+
+1. The flood map is closed (3 × 3) and split into 4-connected objects.
+2. Boundary pixels, the edges of interior holes included, are cut into segments. The edge of a hole shorter than `n_points` joins the nearest segment.
+3. The water level of a segment (`LWSE`) is the highest peak of its boundary elevations (KDE, Scott's rule) whose prominence is at least 10 % of the density maximum.
+4. Outliers are marked in the column `outlier` and have no `LWSE_new`.
 
 | Parameter | Default | Guidance |
 |---|---|---|
 | `n_points` | `200` | Boundary pixels per LWSE segment. Each segment's pixels are pooled to estimate one LWSE value via KDE. Smaller values (`100`) give finer spatial resolution but noisier estimates. Larger values (`500`) produce smoother estimates for large flood objects. `200` is a good default for 10 m imagery. |
 | `min_pixels` | `20` | Skip flood objects with fewer than this many pixels, in total or along the boundary. These are too small for reliable LWSE estimation; they stay in the flood map. |
-| `k_neighbors` | `5` | Nearest-neighbour count for the IDW outlier replacement step. A segment whose LWSE is a statistical outlier (>3σ above or <2σ below the local mean) is replaced with the IDW estimate from its `k_neighbors` nearest segments. Increase to `10` in sparse point fields. |
+| `k_neighbors` | `5` | Neighbours each LWSE point is compared with. A point is an outlier, and not used, if its difference from their mean lies outside mean ± 2 standard deviations of the differences of all points. In a water body with no more points than this, none is excluded. |
+| `add_std` | `True` | LWSE is the highest significant peak of the boundary elevations. `True` adds the standard deviation of the elevations of that peak; `False` uses the peak alone. Without it, water levels, extent and depth are lower. |
 
 #### `idw2Flood1` — IDW depth mapping with region grow
 
 ```python
 idw2Flood1(fcName, demName, floodSeedRaster, idw_temp, outRaster, outClassRaster,
            output_shapefile, alignedSeedRaster,
-           fieldName='LWSE_new', max_points=12, power=3.0, flood_class=1,
+           fieldName='LWSE_new', max_points=5, power=2.0, flood_class=1,
            by_unit=True, tolerance=0.5, k_neighbors=5, outUnitRaster=None)
 ```
 
-**Connected units.** Since 1.0.0 the water surface is interpolated separately in
+**Connected units.** The water surface is interpolated separately in
 each hydraulically connected unit instead of once from all points:
 
 1. Every pixel is assigned to the flood object whose water would reach it over the lowest pass.
 2. Neighbouring objects are merged into one unit where the pass between them is no higher than both local water levels plus `tolerance`.
 3. Outside the main unit, the level of an object in a closed depression is limited to that depression's spill elevation.
-4. Outlier replacement and IDW use only the points of the same unit. Terrain without seeds takes the level of the water that reaches it.
+4. A point is compared only with neighbours in the same unit to find outliers, and IDW uses only the points of the same unit. Terrain without seeds takes the level of the water that reaches it.
 
 A pond on high ground therefore stays in the result as water, but no longer
 floods the slopes between itself and the valley. Open `outUnitRaster` in a GIS to
 check the partition: 0 is the main unit.
 
-The centroid shapefile must come from `generate_lwse_layers` 1.0.0 or later, and
+The centroid shapefile must come from `generate_lwse_layers` of the same version, and
 `floodSeedRaster` must be the map it was made from.
 
 | Parameter | Default | Guidance |
 |---|---|---|
-| `fieldName` | `'LWSE_new'` | Field in the LWSE centroid shapefile to interpolate. `'LWSE_new'`: outliers replaced (with `by_unit=True`, using points of the same unit only). `'LWSE'`: the unfiltered estimate. |
-| `max_points` | `12` | Nearest LWSE points used at each pixel (with `by_unit=True`, of the same unit only). Increase for a smoother surface, decrease to keep it more local. `None` or `0` uses all points, as every version before 1.0.0 did. |
-| `by_unit` | `True` | Interpolate within connected units. `False` makes one surface across all water bodies; add `max_points=None` to reproduce versions before 1.0.0. |
+| `fieldName` | `'LWSE_new'` | Field in the LWSE centroid shapefile to interpolate. `'LWSE_new'`: without outliers (with `by_unit=True`, compared with neighbours in the same unit). `'LWSE'`: the unfiltered estimate. |
+| `max_points` | `5` | Nearest LWSE points used at each pixel (with `by_unit=True`, of the same unit only). Increase for a smoother surface, decrease to keep it more local. `None` or `0` uses all points. |
+| `by_unit` | `True` | Interpolate within connected units. `False` makes one surface across all water bodies. |
 | `tolerance` | `0.5` | Metres by which the ground between two water bodies may exceed the lower of their levels and still count as connected. Bridges roads and levees with culverts or bridges. At `0`, embankments in the DEM split floodplains into many units. |
-| `k_neighbors` | `5` | Neighbours for outlier replacement within a unit. |
+| `k_neighbors` | `5` | Neighbours in the same unit that each point is compared with to find outliers. The standard deviation is that of all units together. Units with no more points than this are not judged. |
 | `outUnitRaster` | `None` | Optional path for the raster of unit numbers. |
-| `power` | `3.0` | IDW distance-decay exponent for the LWSE surface. Higher values (`4–5`) create a more localised surface that follows each point closely; useful in topographically complex terrain. Lower values (`2`) produce a smoother, more regionally influenced surface. `3.0` balances local fidelity with spatial continuity. |
+| `power` | `2.0` | IDW distance-decay exponent for the LWSE surface. Increase to `3`–`4` to make the surface follow the nearest point more closely. |
 | `flood_class` | `1` | Pixel value in `floodSeedRaster` that marks confirmed flood pixels. Change only if your seed raster uses a different convention. |
 
 **Output classification raster classes (`outClassRaster`):**
@@ -563,8 +569,8 @@ The centroid shapefile must come from `generate_lwse_layers` 1.0.0 or later, and
 | Value | Meaning |
 |---|---|
 | `0` | Non-flood |
-| `1` | Seed flood (confirmed by SAR thresholding) |
-| `2` | Grown flood (DEM < LWSE surface, 8-connected to seed) |
+| `1` | Seed flood (the flood map after closing) |
+| `2` | Grown flood (DEM < LWSE surface, 4-connected to seed) |
 
 ---
 
@@ -577,5 +583,5 @@ MIT License — see [LICENSE](../LICENSE) for details.
 If you use FIMsens in your research, please cite:
 
 > Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
-> depth mapping* (Version 1.0.0) [Computer software].
+> depth mapping* (Version 1.0.1) [Computer software].
 > https://github.com/tian-dandan/fimsens

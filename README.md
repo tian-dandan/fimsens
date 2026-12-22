@@ -6,40 +6,50 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX)
 -->
 
-**FIMsens** is a modular multi-sensor toolset for flood extent and depth mapping.
+**FIMsens** is a modular Python toolset that turns satellite images into maps of
+flood extent and flood depth. It covers the whole path, from finding a suitable
+image to a depth map, and works with radar (Sentinel-1) and optical
+(Sentinel-2, Landsat 8/9) data.
 
-When you look at a satellite image after a flood it is tempting to treat the task
-as simple: find the water, classify it, produce a map. In practice the satellite
-rarely sees the whole flood. Some dry surfaces look like water — commission
-errors. Real floodwater hides under tree canopy, between buildings, beneath
-clouds, or in weak-signal pixels — omission errors. Filtering aggressively
-removes false detections but recovers nothing that was never observed;
-reconstructing from unreliable detections expands the wrong areas.
+## Overview
 
-So the useful question is not *which pixels are water*, but **which detections can
-we trust, and how do we use them to recover what the satellite missed**.
+A satellite rarely sees the whole flood. Some dry surfaces look like water, and
+real floodwater hides under tree canopy, between buildings or beneath clouds. So
+the useful question is not only *which pixels are water*, but **which detections
+can we trust, and how do we use them to recover what the satellite missed**.
 
-FIMsens answers it as a sequence rather than a single classification step:
-**discover → detect → assess → reconstruct → estimate depth**. Each stage improves
-the evidence before passing it on, and every intermediate output is preserved, so
-a final map can be traced back to what produced it. Directly observed and
-reconstructed inundation are kept as **separate classes** — users can see which
-areas satellite evidence supports directly and which were inferred from terrain.
+FIMsens answers it step by step:
+
+**discover → detect → assess → reconstruct → estimate depth**
+
+- **Discover** suitable images for an area and a period, and download them with
+  the terrain and permanent-water data that the later steps need.
+- **Detect** the water that is directly visible in the image.
+- **Assess** each detected water body and remove those that make no physical
+  sense.
+- **Reconstruct** the flooded ground the satellite could not see, from the
+  terrain and the water level of the trusted detections.
+- **Estimate depth** as the difference between water surface and ground.
+
+**What you need:** an area of interest, a date range and a free Google Earth
+Engine account. If you already have a flood map (0/1) and a DEM, you can start at
+the assessment or the reconstruction step.
+
+**What you get:** GeoTIFFs of flood extent and flood depth. Water seen by the
+satellite and water inferred from terrain are kept as **separate classes**, and
+every intermediate result is saved, so a final map can be traced back to what
+produced it.
 
 ## Modules
 
-The paper and this codebase use different names for the same four stages. The
-mapping:
+FIMsens has four modules, one for each stage of the workflow.
 
-| Stage | Paper / talk | Method | Code |
+| Stage | Purpose | Method | Code |
 |---|---|---|---|
 | 1 | Discovery | — | `fimsens.download` |
 | 2 | Detection | **SLAT** — Seeded Local Adaptive Thresholding | `fimsens.raw` |
 | 3 | Assessment | **FOR-Filter** — Flood Object Reliability Filter | `fimsens.filter` |
 | 4 | Reconstruction + depth | **RS-FloodXDepth** | `fimsens.grow` |
-
-> Module directory names are scheduled to move to the paper's terminology in a
-> future release, with backwards-compatible aliases. See `CHANGELOG.md`.
 
 **1 · Discovery** (`fimsens.download`) — Not merely a download step. For one
 event there may be several Sentinel-1, Sentinel-2 or Landsat scenes; some cover
@@ -77,44 +87,6 @@ level, limited to the spill elevation of its depression, and neither raises the
 valley water surface nor is lowered by it. Depth is the difference between the
 estimated water surface and ground elevation.
 
-## What's new in 1.0.0
-
-Changes since v0.2.0. The full list is in [`CHANGELOG.md`](CHANGELOG.md).
-
-### Flood growing and depth (`fimsens.grow`)
-
-| | v0.2.0 | v1.0.0 |
-|---|---|---|
-| Water-level interpolation | one surface for the whole scene | a separate surface for each hydraulically connected unit |
-| Water ponded on high ground | could raise the water level around it and flood slopes that water cannot reach | affects only its own depression, up to the spill elevation |
-| `max_points` | had no effect; all points were always used | works: 12 nearest points by default, `None` for all |
-| DEM no-data | flood could grow into it | treated as missing |
-| Outputs | depth and class | also an optional map of the connected units (`outUnitRaster`) |
-
-- **Connected units.** Two water bodies share a unit when water could pass
-  between them at their estimated levels. `tolerance` (default 0.5 m) sets how
-  readily they are joined, and `by_unit=False` turns the units off.
-- **`connected_units`** exposes the same step for plain NumPy arrays.
-
-### Download (`fimsens.download`)
-
-- **Downloads follow the image footprint.** Tiles outside the scene are skipped
-  instead of being downloaded as no-data.
-- **`GEEDownloader.fit_extent_to_images`** shrinks the area of interest to what
-  the selected images cover, so the permanent-water mask and DEM are not
-  downloaded for ground no image reaches.
-- **`merge_blocks`** joins the blocks of a large download into one GeoTIFF.
-- **File names contain the full scene ID**, so two scenes from the same date no
-  longer overwrite each other.
-
-### Upgrading from v0.2.0
-
-- Flood extent and depth change with the same inputs. To reproduce v0.2.0, pass
-  `by_unit=False, max_points=None` to `idw2Flood1`.
-- Re-run `generate_lwse_layers`: the centroid file needs two new columns,
-  `seed_x` and `seed_y`.
-- `numba` is now required. `environment.yml` installs it.
-
 ## Installation
 
 FIMsens depends on **GDAL**, which cannot be installed with pip alone — PyPI
@@ -151,7 +123,7 @@ command that installs it.
 For testing a specific version without a working copy:
 
 ```bash
-pip install git+https://github.com/tian-dandan/fimsens@v1.0.0
+pip install git+https://github.com/tian-dandan/fimsens@v1.0.1
 ```
 
 The conda environment is still required first — this replaces only the last step
@@ -295,12 +267,29 @@ idw2Flood1(
     outClassRaster="output/FloodClass.tif",
     output_shapefile="output/reprojected.shp",
     alignedSeedRaster="output/aligned_seed.tif",
-    max_points=12,                          # nearest points per pixel; None = all
-    power=3.0,
-    tolerance=0.5,                          # m; see "What's new in 1.0.0"
+    max_points=5,                           # nearest points per pixel; None = all
+    power=2.0,
+    tolerance=0.5,                          # m; how readily water bodies count as connected
     outUnitRaster="output/units.tif",       # optional, to inspect the units
 )
 ```
+
+## Documentation
+
+- [`examples/01_single_event_interactive.ipynb`](examples/01_single_event_interactive.ipynb) — the whole workflow for one flood event
+- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) — every function and its parameters
+- [`docs/PARAMETER_GUIDE.md`](docs/PARAMETER_GUIDE.md) — which parameters to change, and when
+
+## Versions
+
+| Version | In short |
+|---|---|
+| **1.0.1** | More robust water-level estimation |
+| **1.0.0** | More realistic reconstruction: water bodies that are not connected no longer affect each other. Leaner downloads |
+| **0.2.0** | First public release of the complete workflow |
+
+Maps made with different versions can differ, so state the version you used.
+Details are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 
@@ -312,7 +301,7 @@ If you use FIMsens in your research, please cite it. GitHub renders a
 "Cite this repository" button from `CITATION.cff`, which also produces BibTeX.
 
 > Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
-> depth mapping* (Version 1.0.0) [Computer software].
+> depth mapping* (Version 1.0.1) [Computer software].
 > https://github.com/tian-dandan/fimsens
 
 <!-- Replace with the archived release once a Zenodo DOI exists, and with the

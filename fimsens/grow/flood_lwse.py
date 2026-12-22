@@ -5,11 +5,12 @@ Compute Local Water Surface Elevation (LWSE) from flood object boundaries.
 
 Pipeline
 --------
-1. extract_boundary_segments – ordered contour pixels, split at every n_points
-2. sample_dem_at_boundary    – look up DEM elevation at each boundary pixel
-3. compute_segment_lwse      – LWSE (KDE peak + std) per segment
-4. filter_lwse_outliers      – IDW-based outlier replacement
-5. generate_lwse_layers      – convenience wrapper (main entry point)
+1. flood_mask                – binary map, morphologically closed
+2. extract_boundary_segments – ordered contour pixels, split at every n_points
+3. sample_dem_at_boundary    – look up DEM elevation at each boundary pixel
+4. compute_segment_lwse      – LWSE (KDE peak, optionally + std) per segment
+5. filter_lwse_outliers      – flag and exclude outliers
+6. generate_lwse_layers      – convenience wrapper (main entry point)
 """
 
 from __future__ import annotations
@@ -21,15 +22,31 @@ from shapely.geometry import Point
 
 import cv2
 import rasterio
+from scipy import ndimage
 from scipy.spatial import cKDTree
 from scipy.stats import gaussian_kde
-from scipy.signal import argrelextrema
+from scipy.signal import find_peaks
 from skimage.measure import label as sk_label
 from skimage.morphology import remove_small_objects
 
 
 # ---------------------------------------------------------------------------
-# Step 1 – Extract ordered boundary pixels and split into segments
+# Step 1 – Flood mask
+# ---------------------------------------------------------------------------
+
+def flood_mask(flood: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """
+    Morphological closing (3 x 3, once) of a boolean flood map. Pixels that are
+    not *valid* (no-data) stay out. generate_lwse_layers() and idw2Flood1() both
+    use it, so the LWSE points and the growth start from the same objects.
+    """
+    closed = cv2.morphologyEx((flood & valid).astype(np.uint8), cv2.MORPH_CLOSE,
+                              np.ones((3, 3), np.uint8))
+    return (closed > 0) & valid
+
+
+# ---------------------------------------------------------------------------
+# Step 2 – Extract ordered boundary pixels and split into segments
 # ---------------------------------------------------------------------------
 
 def extract_boundary_segments(
@@ -38,8 +55,12 @@ def extract_boundary_segments(
     min_pixels: int = 20,
 ) -> pd.DataFrame:
     """
-    Extract ordered contour pixels for each labeled object and split into
-    sequential segments of ``n_points`` pixels.
+    Extract ordered contour pixels for each labeled object, edges of interior
+    holes included, and split them into sequential segments of ``n_points``
+    pixels.
+
+    The edge of a hole shorter than ``n_points`` is too short for an estimate of
+    its own. Its pixels join the nearest segment of the same object.
 
     Parameters
     ----------
@@ -48,71 +69,58 @@ def extract_boundary_segments(
     n_points : int
         Pixels per segment (default 200).
     min_pixels : int
-        Skip objects whose contour has fewer than this many pixels.
+        Skip objects with fewer pixels, or a shorter outer contour, than this.
 
     Returns
     -------
     DataFrame with columns:
         object_id, contour_id, seq, col, row, segment_id
     """
-    records = []
-    object_ids = np.unique(label_raster)
-    object_ids = object_ids[object_ids > 0]
-
-    for obj_id in object_ids:
-        ys, xs = np.where(label_raster == obj_id)
-        if len(xs) < min_pixels:
+    parts = []
+    for obj_id, window in enumerate(ndimage.find_objects(label_raster), start=1):
+        if window is None:
             continue
-
-        y0, y1 = int(ys.min()), int(ys.max())
-        x0, x1 = int(xs.min()), int(xs.max())
-
-        obj_mask = (
-            (label_raster[y0 : y1 + 1, x0 : x1 + 1] == obj_id).astype(np.uint8) * 255
-        )
-        obj_mask = np.pad(obj_mask, 1, mode="constant", constant_values=0)
-
+        in_object = label_raster[window] == obj_id
+        if in_object.sum() < min_pixels:
+            continue
         contours, hierarchy = cv2.findContours(
-            obj_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
-        )
-        if hierarchy is None:
+            np.pad(in_object, 1).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+        contours = [c[:, 0, :] - 1 for c in contours]
+        is_hole = hierarchy[0][:, 3] >= 0
+
+        own, short = [], []
+        for c_id, pts in enumerate(contours):
+            if is_hole[c_id] and len(pts) < n_points:
+                short.append(pts)
+            elif len(pts) >= min_pixels:
+                own.append((np.full(len(pts), c_id), np.arange(len(pts)) // n_points, pts))
+        if not own:
             continue
+        contour, segment, xy = (np.concatenate(x) for x in zip(*own))
+        if short:
+            tree = cKDTree(xy)
+            for pts in short:
+                distance, nearest = tree.query(pts)
+                target = nearest[np.argmin(distance)]
+                contour = np.r_[contour, np.full(len(pts), contour[target])]
+                segment = np.r_[segment, np.full(len(pts), segment[target])]
+            xy = np.concatenate([xy, *short])
+        parts.append(pd.DataFrame({
+            "object_id": obj_id, "contour_id": contour, "segment_id": segment,
+            "col": xy[:, 0] + window[1].start, "row": xy[:, 1] + window[0].start,
+        }))
 
-        for c_id, cnt in enumerate(contours):
-            pts = cnt[:, 0, :]
-            cols = pts[:, 0] + x0 - 1
-            rows = pts[:, 1] + y0 - 1
-
-            if len(cols) < min_pixels:
-                continue
-
-            for seq, (col, row) in enumerate(zip(cols, rows)):
-                records.append(
-                    {
-                        "object_id": int(obj_id),
-                        "contour_id": int(c_id),
-                        "seq": int(seq),
-                        "col": int(col),
-                        "row": int(row),
-                    }
-                )
-
-    if not records:
-        return pd.DataFrame(
-            columns=["object_id", "contour_id", "seq", "col", "row", "segment_id"]
-        )
-
-    df = (
-        pd.DataFrame(records)
-        .sort_values(["object_id", "contour_id", "seq"])
-        .reset_index(drop=True)
-    )
-    df["segment_id"] = df.groupby(["object_id", "contour_id"]).cumcount() // n_points
-    return df
+    columns = ["object_id", "contour_id", "seq", "col", "row", "segment_id"]
+    if not parts:
+        return pd.DataFrame(columns=columns)
+    df = pd.concat(parts, ignore_index=True)
+    df = df.sort_values(["object_id", "contour_id", "segment_id"], kind="stable")
+    df["seq"] = df.groupby(["object_id", "contour_id"]).cumcount()
+    return df[columns].reset_index(drop=True)
 
 
 # ---------------------------------------------------------------------------
-# Step 2 – Sample DEM elevation at boundary pixels
+# Step 3 – Sample DEM elevation at boundary pixels
 # ---------------------------------------------------------------------------
 
 def sample_dem_at_boundary(
@@ -162,49 +170,49 @@ def sample_dem_at_boundary(
 
 
 # ---------------------------------------------------------------------------
-# Step 3 – Compute LWSE per segment using KDE
+# Step 4 – Compute LWSE per segment using KDE
 # ---------------------------------------------------------------------------
 
-def _compute_lwse(values: np.ndarray) -> float:
-    valid = values[~np.isnan(values)]
-    if len(valid) < 5:
-        return float(np.nanmean(valid)) if len(valid) > 0 else float("nan")
+def _compute_lwse(values: np.ndarray, add_std: bool) -> float:
+    """
+    Elevation of the highest significant KDE peak (Scott's rule). A peak is
+    significant if its prominence is at least 10 % of the density maximum.
 
-    try:
-        kde = gaussian_kde(valid)
-        x_vals = np.linspace(valid.min(), valid.max(), 300)
-        kde_vals = kde(x_vals)
+    ``add_std`` adds the standard deviation of the elevations belonging to that
+    peak: those above the density minimum that separates it from the next lower
+    significant peak, or all of them if there is only one peak.
+    """
+    z = values[~np.isnan(values)]
+    if len(z) == 0:
+        return float("nan")
+    if len(z) < 5 or np.ptp(z) < 1e-6:
+        return float(z.mean())
 
-        peaks = list(argrelextrema(kde_vals, np.greater)[0])
-        peaks = [i for i in peaks if kde_vals[i] > 0.05]
-
-        if not peaks:
-            peak_val = x_vals[int(np.argmax(kde_vals))]
-            return float(peak_val + np.std(valid))
-
-        peak_val = x_vals[peaks[-1]]
-
-        valleys = argrelextrema(kde_vals, np.less)[0]
-        left_valleys = valleys[valleys < peaks[-1]]
-
-        if len(left_valleys) == 0:
-            return float(peak_val + np.std(valid))
-
-        valley_val = x_vals[left_valleys[-1]]
-        subset = valid[valid > valley_val]
-        return float(peak_val + (np.std(subset) if len(subset) > 0 else 0.0))
-
-    except Exception:
-        return float(np.nanmean(valid))
+    kde = gaussian_kde(z)
+    h = float(np.sqrt(kde.covariance[0, 0]))
+    # extend past the data, so that a peak at either end is still a maximum
+    lo, hi = z.min() - 4 * h, z.max() + 4 * h
+    grid = np.linspace(lo, hi, int(np.clip((hi - lo) / h * 20, 400, 5000)))
+    density = kde(grid)
+    peaks, _ = find_peaks(density, prominence=0.10 * density.max())
+    level = grid[peaks[-1]]
+    if add_std:
+        if len(peaks) > 1:
+            valley = peaks[-2] + np.argmin(density[peaks[-2]:peaks[-1]])
+            z = z[z > grid[valley]]
+        level += z.std()
+    return float(level)
 
 
-def compute_segment_lwse(segments_df: pd.DataFrame, pixel_size=(0.0, 0.0)) -> pd.DataFrame:
+def compute_segment_lwse(segments_df: pd.DataFrame, pixel_size=(0.0, 0.0),
+                         add_std: bool = True) -> pd.DataFrame:
     """
     Aggregate boundary pixels into one centroid row per
     (object_id, contour_id, segment_id), computing LWSE for each.
 
     ``pixel_size`` is the signed (x, y) pixel size of the label raster; half of
     it moves ``seed_x`` / ``seed_y`` from the pixel corner to its centre.
+    ``add_std`` adds the standard deviation of the peak's elevations to LWSE.
 
     Returns
     -------
@@ -220,7 +228,7 @@ def compute_segment_lwse(segments_df: pd.DataFrame, pixel_size=(0.0, 0.0)) -> pd
         ["object_id", "contour_id", "segment_id"]
     ):
         elevs = grp["Elev"].values
-        lwse = _compute_lwse(elevs)
+        lwse = _compute_lwse(elevs, add_std)
         if np.isnan(lwse):
             continue
         middle = grp.iloc[len(grp) // 2]
@@ -242,52 +250,53 @@ def compute_segment_lwse(segments_df: pd.DataFrame, pixel_size=(0.0, 0.0)) -> pd
 
 
 # ---------------------------------------------------------------------------
-# Step 4 – Filter LWSE outliers via IDW of k nearest neighbours
+# Step 5 – Exclude LWSE outliers
 # ---------------------------------------------------------------------------
+
+def find_outliers(xy: np.ndarray, z: np.ndarray, k: int, group=None) -> np.ndarray:
+    """
+    Outliers among water levels, judged as in fimsens.filter (Rule 3).
+
+    delta is a point's level minus the mean level of its k nearest neighbours.
+    A point is an outlier if its delta lies outside mean ± 2 sd of ALL deltas.
+
+    With *group* (one integer per point), neighbours come from the point's own
+    group only; the mean and sd are still those of all groups together. Groups
+    of k points or fewer have too few neighbours: they are not judged.
+    """
+    group = np.zeros(len(z), dtype=int) if group is None else np.asarray(group)
+    delta = np.full(len(z), np.nan)
+    for g in np.unique(group):
+        mine = np.flatnonzero(group == g)
+        n = len(mine)
+        if k < 1 or n <= k:
+            continue
+        _, i = cKDTree(xy[mine]).query(xy[mine], k=k + 1)
+        # drop the point itself, which is not always first when points coincide
+        itself = i == np.arange(n)[:, None]
+        itself[~itself.any(axis=1), -1] = True
+        delta[mine] = z[mine] - z[mine][i[~itself].reshape(n, k)].mean(axis=1)
+    judged = np.isfinite(delta)
+    if not judged.any():
+        return judged
+    centre, sd = delta[judged].mean(), delta[judged].std()
+    outlier = judged & (np.abs(np.where(judged, delta, centre) - centre) > 2 * sd + 1e-6)
+    for g in np.unique(group[outlier]):              # never empty a group
+        mine = group == g
+        if outlier[mine].all():
+            outlier[mine] = False
+    return outlier
+
 
 def filter_lwse_outliers(cent_df: pd.DataFrame, k_neighbors: int) -> pd.DataFrame:
     """
-    Replace LWSE values that are statistical outliers with their IDW estimate
-    from the k nearest segment centroids.
-
-    Outlier criterion:
-        LWSE < neighbour_mean − 2σ   OR   LWSE > neighbour_mean + 3σ
-
-    Adds column ``LWSE_new``.
+    Add ``outlier`` (0/1, see :func:`find_outliers`) and ``LWSE_new``: LWSE, or
+    no value where the point is an outlier.
     """
     df = cent_df.copy().reset_index(drop=True)
-    coords = np.column_stack([df["x"].values, df["y"].values])
-
-    if coords.shape[0] == 0:
-        df["LWSE_new"] = np.nan
-        return df
-
-    k = min(k_neighbors, len(df) - 1)
-    if k < 1:
-        df["LWSE_new"] = df["LWSE"].values
-        return df
-
-    tree = cKDTree(coords)
-    elevs = df["LWSE"].values
-    filtered = []
-
-    for i in range(len(df)):
-        distances, indices = tree.query(coords[i], k=k + 1)
-        indices, distances = indices[1:], distances[1:]
-        distances = np.where(distances == 0, 1e-10, distances)
-
-        neighbors = elevs[indices]
-        weights = 1.0 / distances
-        idw = np.sum(weights * neighbors) / np.sum(weights)
-        mean_val = np.mean(neighbors)
-        std_val = np.std(neighbors)
-
-        if elevs[i] < mean_val - 2 * std_val or elevs[i] > mean_val + 3 * std_val:
-            filtered.append(idw)
-        else:
-            filtered.append(elevs[i])
-
-    df["LWSE_new"] = filtered
+    outlier = find_outliers(df[["x", "y"]].to_numpy(), df["LWSE"].to_numpy(), k_neighbors)
+    df["outlier"] = outlier.astype(int)
+    df["LWSE_new"] = df["LWSE"].where(~outlier)
     return df
 
 
@@ -303,6 +312,7 @@ def generate_lwse_layers(
     n_points: int = 200,
     min_pixels: int = 20,
     k_neighbors: int = 5,
+    add_std: bool = True,
 ) -> None:
     """
     End-to-end pipeline: binary flood raster + DEM →
@@ -320,25 +330,30 @@ def generate_lwse_layers(
     ----------
     input_image : str
         Binary flood raster (flood = 1, background = 0).
-        Connected-component labeling is applied internally.
+        Closing (3 x 3) and 4-connected labeling are applied internally.
     dem_path : str
         DEM raster in the same CRS as the label raster.
     output_boundary_path : str
         Output shapefile — boundary pixels with elevation.
     output_centroid_path : str
-        Output shapefile — segment centroids with LWSE (KDE peak plus the
-        standard deviation of that mode), LWSE_new (outliers replaced using all
-        points) and seed_x / seed_y (a position on the flood object itself).
+        Output shapefile — segment centroids with LWSE, outlier (0/1, judged
+        among all points), LWSE_new (LWSE without the outliers) and
+        seed_x / seed_y (a position on the flood object itself).
     n_points : int
         Boundary pixels per segment. Default 200. Lower to 100 for finer
         spatial resolution on large flood objects; raise to 500 for smoother
         estimates and fewer segments.
     min_pixels : int
-        Skip objects whose contour has fewer than this many pixels.
+        Skip objects with fewer pixels, or a shorter outer contour, than this.
         Default 20; raise to 50 if small objects give noisy LWSE estimates.
     k_neighbors : int
-        Neighbours for IDW outlier filtering within the LWSE point field.
-        Default 5; raise to 10 when the flood is sparse (few segments).
+        Neighbours an LWSE point is compared with. It is an outlier if its
+        difference from their mean lies outside mean ± 2 standard deviations of
+        the differences of all points. Default 5.
+    add_std : bool
+        LWSE is the highest significant peak of the boundary elevations. True
+        (default) adds the standard deviation of the elevations of that peak;
+        False uses the peak alone.
     """
     for _name, _val in (("output_boundary_path", output_boundary_path),
                         ("output_centroid_path", output_centroid_path)):
@@ -354,13 +369,15 @@ def generate_lwse_layers(
         binary_arr = src.read(1)
         transform = src.transform
         crs = src.crs
+        nodata = src.nodata
 
-    flood_mask = binary_arr > 0
+    valid = np.ones(binary_arr.shape, bool) if nodata is None else binary_arr != nodata
+    flood = flood_mask(binary_arr > 0, valid)
 
     if min_pixels > 0:
-        flood_mask = remove_small_objects(flood_mask, min_size=min_pixels, connectivity=2)
+        flood = remove_small_objects(flood, min_size=min_pixels, connectivity=1)
 
-    label_raster = sk_label(flood_mask, connectivity=2).astype(np.int32)
+    label_raster = sk_label(flood, connectivity=1).astype(np.int32)
     n_objects = int(label_raster.max())
     print(f"  Binary → {n_objects} labeled objects (min_pixels={min_pixels})")
 
@@ -379,11 +396,12 @@ def generate_lwse_layers(
     bnd_gdf.to_file(output_boundary_path)
 
     print("  Computing LWSE per segment...")
-    cent_df = compute_segment_lwse(segs_df, pixel_size=(transform.a, transform.e))
+    cent_df = compute_segment_lwse(segs_df, pixel_size=(transform.a, transform.e),
+                                   add_std=add_std)
     print(f"  {len(cent_df)} segments with valid LWSE")
 
-    print("  Filtering LWSE outliers (IDW)...")
     cent_df = filter_lwse_outliers(cent_df, k_neighbors)
+    print(f"  {int(cent_df['outlier'].sum())} of them are outliers among all points")
 
     cent_geometry = [Point(x, y) for x, y in zip(cent_df["x"], cent_df["y"])]
     cent_gdf = gpd.GeoDataFrame(cent_df, geometry=cent_geometry, crs=crs)

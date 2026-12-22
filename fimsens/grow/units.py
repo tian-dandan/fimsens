@@ -19,9 +19,13 @@ Steps
    test is repeated until nothing changes.
 3. Cap. Outside the main unit (the one with the largest seed area), the level of
    an object lying in a closed depression is limited to its spill elevation.
-4. Surface. Outlier replacement and IDW use the points of one unit only, by
-   default the 12 nearest to the pixel. A pixel takes the surface of the unit whose domain it lies in, so ground without seeds
-   gets the level of the water that reaches it.
+4. Surface. A point is compared with its nearest neighbours in the same unit and
+   excluded if it is an outlier (see flood_lwse.find_outliers). IDW uses the
+   points of one unit only, by default the 5 nearest to the pixel. A pixel takes
+   the surface of the unit whose domain it lies in, so ground without seeds gets
+   the level of the water that reaches it.
+
+Water moves between pixels that share an edge (4-connected), as in the growth.
 
 ``tolerance`` bridges roads and levees that are continuous in a DEM but have
 bridges or culverts in reality.
@@ -37,6 +41,8 @@ import pandas as pd
 from numba import njit, prange
 from scipy import ndimage
 from scipy.spatial import cKDTree
+
+from .flood_lwse import find_outliers
 
 #: A depression must be at least this deep (m) at the object's lowest pixel
 #: before its spill elevation is used as a cap.
@@ -68,8 +74,9 @@ def _rise(dem, key, label):
     heapq.heapify(heap)
     while len(heap) > 0:
         k, r, c = heapq.heappop(heap)
-        for i in range(max(r - 1, 0), min(r + 2, rows)):
-            for j in range(max(c - 1, 0), min(c + 2, cols)):
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            i, j = r + dr, c + dc
+            if 0 <= i < rows and 0 <= j < cols:
                 if label[i, j] == 0 and not np.isnan(dem[i, j]):
                     label[i, j] = label[r, c]
                     key[i, j] = max(k, dem[i, j])
@@ -99,8 +106,9 @@ def _spill_elevation(dem):
     heapq.heapify(heap)
     while len(heap) > 0:
         k, r, c = heapq.heappop(heap)
-        for i in range(max(r - 1, 0), min(r + 2, rows)):
-            for j in range(max(c - 1, 0), min(c + 2, cols)):
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            i, j = r + dr, c + dc
+            if 0 <= i < rows and 0 <= j < cols:
                 if spill[i, j] == np.inf and not np.isnan(dem[i, j]):
                     spill[i, j] = max(k, dem[i, j])
                     heapq.heappush(heap, (spill[i, j], i, j))
@@ -115,7 +123,7 @@ def _idw_all_points(unit, start, count, y, x, z, dy, dx, power, largest):
     """
     rows, cols = unit.shape
     out = np.empty((rows, cols), np.float32)
-    cubic = power == 3.0
+    square = power == 2.0
     for r in prange(rows):
         for c in range(cols):
             u = unit[r, c]
@@ -124,10 +132,10 @@ def _idw_all_points(unit, start, count, y, x, z, dy, dx, power, largest):
                 continue
             num = 0.0
             den = 0.0
-            if cubic:
+            if square:
                 for i in range(start[u], start[u] + count[u]):
                     d2 = (y[i] - r * dy) ** 2 + (x[i] - c * dx) ** 2 + 1e-6
-                    w = 1.0 / (d2 * np.sqrt(d2))
+                    w = 1.0 / d2
                     num += w * z[i]
                     den += w
             else:
@@ -204,17 +212,16 @@ def _contacts(label, key, cell=64):
     """
     rows, cols = label.shape
     parts = []
-    for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
+    for dr, dc in ((0, 1), (1, 0)):
         r0, r1 = slice(0, rows - dr), slice(dr, rows)
-        c0 = slice(max(-dc, 0), cols - max(dc, 0))
-        c1 = slice(max(dc, 0), cols - max(-dc, 0))
+        c0, c1 = slice(0, cols - dc), slice(dc, cols)
         p, q = label[r0, c0], label[r1, c1]
         r, c = np.nonzero((p != q) & (p > 0) & (q > 0))
         p, q = p[r, c], q[r, c]
         height = np.maximum(key[r0, c0][r, c], key[r1, c1][r, c])
         parts.append(pd.DataFrame({
             "a": np.minimum(p, q), "b": np.maximum(p, q), "height": height,
-            "r": r, "c": c + c0.start,
+            "r": r, "c": c,
         }))
     table = pd.concat(parts, ignore_index=True)
     if table.empty:
@@ -266,32 +273,16 @@ def _merge_objects(contacts, n_objects, object_id, yx, z, pixel_size, tolerance)
     return np.array([find(i) for i in range(n_objects + 1)])
 
 
-def _replace_outliers(yx, z, k):
-    """
-    Same criterion as :func:`fimsens.grow.flood_lwse.filter_lwse_outliers`:
-    a level outside [mean - 2 sd, mean + 3 sd] of its k nearest neighbours is
-    replaced with their IDW estimate.
-    """
-    k = min(k, len(z) - 1)
-    if k < 1:
-        return z.copy()
-    d, i = cKDTree(yx).query(yx, k=k + 1)
-    d, near = np.where(d[:, 1:] == 0, 1e-10, d[:, 1:]), z[i[:, 1:]]
-    mean, sd = near.mean(axis=1), near.std(axis=1)
-    bad = (z < mean - 2 * sd) | (z > mean + 3 * sd)
-    return np.where(bad, (near / d).sum(axis=1) / (1 / d).sum(axis=1), z)
-
-
 def connected_units(
     dem: np.ndarray,
     objects: np.ndarray,
     points: pd.DataFrame,
     pixel_size=(1.0, 1.0),
     tolerance: float = 0.5,
-    power: float = 3.0,
+    power: float = 2.0,
     k_neighbors: int = 5,
-    replace_outliers: bool = True,
-    max_points: Optional[int] = 12,
+    exclude_outliers: bool = True,
+    max_points: Optional[int] = 5,
 ):
     """
     Partition flood objects into hydraulically connected units and interpolate
@@ -302,7 +293,7 @@ def connected_units(
     dem : 2-D float32 array
         Ground elevation in metres, NaN where there is no data.
     objects : 2-D int array
-        Labelled flood objects, 0 = background.
+        Labelled flood objects (4-connected), 0 = background.
     points : DataFrame
         LWSE points with columns ``object_id`` (label in *objects*), ``row``,
         ``col`` (pixel indices, may be fractional) and ``level`` (metres).
@@ -312,13 +303,14 @@ def connected_units(
         Height in metres by which a pass may exceed the lower of the two water
         levels and still count as connected. Default 0.5.
     power : float
-        IDW distance-decay exponent. Default 3.0.
+        IDW distance-decay exponent. Default 2.0.
     k_neighbors : int
-        Neighbours for outlier replacement within a unit. Default 5.
-    replace_outliers : bool
-        False interpolates the levels as given (after the cap).
+        Neighbours a point is compared with to find outliers. Default 5. Units
+        with no more points than this are left as they are.
+    exclude_outliers : bool
+        False uses all points.
     max_points : int or None
-        Nearest points of the unit used at each pixel. Default 12. None (or 0)
+        Nearest points of the unit used at each pixel. Default 5. None (or 0)
         uses all points of the unit.
 
     Returns
@@ -330,8 +322,8 @@ def connected_units(
         main unit.
     points : DataFrame
         Copy of the input with ``unit``, ``spill`` (spill elevation of the
-        object's depression, NaN if it lies in none), ``capped`` (0/1) and
-        ``level_used``.
+        object's depression, NaN if it lies in none), ``capped`` (0/1),
+        ``outlier`` (0/1) and ``level_used`` (NaN for excluded outliers).
     """
     max_points = check_max_points(max_points)
     points = points.reset_index(drop=True).copy()
@@ -384,16 +376,16 @@ def connected_units(
     level = np.where(capped, points["spill"], z)
 
     # 4. surface
+    outlier = np.zeros(len(points), dtype=bool)
+    if exclude_outliers:
+        outlier = find_outliers(yx, level, k_neighbors, group=unit_of_point)
+    points["outlier"] = outlier.astype(int)
+    points["level_used"] = np.where(outlier, np.nan, level)
     order = np.argsort(unit_of_point, kind="stable")
-    count = np.bincount(unit_of_point)
+    order = order[~outlier[order]]
+    count = np.bincount(unit_of_point[order])
     start = np.r_[0, np.cumsum(count)[:-1]]
-    level = level[order]
-    if replace_outliers:
-        for s, n in zip(start, count):
-            part = order[s:s + n]
-            level[s:s + n] = _replace_outliers(yx[part], level[s:s + n], k_neighbors)
-    points.loc[order, "level_used"] = level
     unit = unit_of_object[label]
     unit[np.isnan(dem)] = -1
-    surface = idw_by_unit(unit, start, count, yx[order], level, pixel_size, power, max_points)
+    surface = idw_by_unit(unit, start, count, yx[order], level[order], pixel_size, power, max_points)
     return surface, unit, points

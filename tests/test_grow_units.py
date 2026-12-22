@@ -66,17 +66,17 @@ def test_max_points_uses_the_nearest_points_of_the_unit():
     objects[5:45, 5:65] = 1
     points = pd.DataFrame(dict(object_id=1, row=rng.uniform(5, 45, 40), col=rng.uniform(5, 65, 40),
                                level=rng.uniform(1, 3, 40)))
-    options = dict(pixel_size=(10, 5), replace_outliers=False, power=2.0)
+    options = dict(pixel_size=(10, 5), exclude_outliers=False)
     r, c = np.mgrid[:50, :70]
     d2 = ((r[..., None] - points.row.values) * 10) ** 2 + ((c[..., None] - points.col.values) * 5) ** 2
-    for n in (1, 12, None):
+    for n in (1, 5, None):
         near = np.argsort(d2, axis=-1)[..., :n]
         w = 1 / (np.take_along_axis(d2, near, -1) + 1e-6)
         want = (w * points.level.values[near]).sum(-1) / w.sum(-1)
         got = connected_units(dem, objects, points, max_points=n, **options)[0]
         assert np.allclose(got, want, atol=1e-4)
     default = connected_units(dem, objects, points, **options)[0]
-    assert np.array_equal(default, connected_units(dem, objects, points, max_points=12, **options)[0])
+    assert np.array_equal(default, connected_units(dem, objects, points, max_points=5, **options)[0])
     assert np.array_equal(connected_units(dem, objects, points, max_points=0, **options)[0], got)
     with pytest.raises(ValueError, match="max_points"):
         connected_units(dem, objects, points, max_points=-3)
@@ -149,11 +149,10 @@ def test_max_points_also_works_without_units(files):
     run, _, _, centroid, _ = files                   # three LWSE points
     n = len(gpd.read_file(centroid))
     options = dict(fieldName="LWSE", by_unit=False)
-    gdal_all = _read(run("all", max_points=None, **options) / "surface.tif")
-    ours_all = _read(run("n", max_points=n, **options) / "surface.tif")
+    everything = _read(run("all", max_points=None, **options) / "surface.tif")
+    assert np.allclose(everything, _read(run("n", max_points=n, **options) / "surface.tif"), atol=1e-3)
     nearest = _read(run("one", max_points=1, **options) / "surface.tif")
-    assert np.allclose(gdal_all, ours_all, atol=1e-2)
-    assert len(np.unique(nearest)) <= n and not np.allclose(nearest, gdal_all, atol=0.1)
+    assert len(np.unique(nearest)) <= n and not np.allclose(nearest, everything, atol=0.1)
 
 
 def test_seed_raster_on_another_grid(files):

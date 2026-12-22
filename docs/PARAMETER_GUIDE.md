@@ -223,17 +223,18 @@ afterwards.
 |---|---|---|
 | `n_points` | `200` | Boundary pixels per LWSE segment. Each segment's pixels are pooled to estimate one LWSE value via KDE. Decrease to `100` for finer spatial resolution on large flood objects; increase to `500` for smoother estimates and fewer segments. |
 | `min_pixels` | `20` | Skip flood objects with fewer than this many pixels, in total or along the boundary. Increase to `50` if small objects are generating noisy LWSE estimates. |
-| `k_neighbors` | `5` | Neighbours for IDW outlier replacement within the LWSE point field. Increase to `10` if there are very few segments (sparse flood). |
+| `k_neighbors` | `5` | Neighbours each LWSE point is compared with. A point is an outlier, and not used, if its difference from their mean lies outside mean ± 2 standard deviations of the differences of all points. In a water body with no more points than this, none is excluded. |
+| `add_std` | `True` | LWSE is the highest significant peak of the boundary elevations. `True` adds the standard deviation of the elevations of that peak; `False` uses the peak alone. Without it, water levels, extent and depth are lower. |
 
 ### 4.2 Depth mapping
 
 | Parameter | Default | When to change |
 |---|---|---|
-| `fieldName` | `'LWSE_new'` | The LWSE field to interpolate. `'LWSE_new'` is the outlier-filtered version (recommended). Use `'LWSE'` to compare against the raw estimate. |
-| `by_unit` | `True` | Interpolates the water surface separately in each hydraulically connected unit, so ponds on high ground do not affect the valley. Set `False` together with `max_points=None` to reproduce results from versions before 1.0.0. |
+| `fieldName` | `'LWSE_new'` | The LWSE field to interpolate. `'LWSE_new'` leaves out the outliers (recommended). Use `'LWSE'` to compare against the raw estimate. |
+| `by_unit` | `True` | Interpolates the water surface separately in each hydraulically connected unit, so ponds on high ground do not affect the valley. `False` makes one surface across all water bodies. |
 | `tolerance` | `0.5` | Metres by which the ground between two water bodies may exceed the lower of their levels and still count as connected. Increase to `1.0` if roads or levees cut the floodplain into separate units; decrease if ponds are merged with the valley. Check with `outUnitRaster`. |
-| `max_points` | `12` | Nearest LWSE points used at each pixel (with `by_unit=True`, of the same unit only). Increase for a smoother surface, decrease to keep it more local. `None` or `0` uses all points, as every version before 1.0.0 did. |
-| `power` | `3.0` | IDW exponent. Higher values (4–5) make the surface closely follow individual LWSE points — useful in topographically complex terrain. Lower values (2) produce a smoother, more regionally averaged surface — better for flat floodplains. |
+| `max_points` | `5` | Nearest LWSE points used at each pixel (with `by_unit=True`, of the same unit only). Increase for a smoother surface, decrease to keep it more local. `None` or `0` uses all points. |
+| `power` | `2.0` | IDW distance-decay exponent for the LWSE surface. Increase to `3`–`4` to make the surface follow the nearest point more closely. |
 
 ---
 
@@ -312,7 +313,7 @@ n_points = 100
 | `03_filter/object_predict.csv` | 3 | Per-object filter results (predict values 0–7) |
 | `03_filter/object_predict.shp` | 3 | Same as CSV but as point shapefile |
 | `03_filter/flood_filtered.tif` | 3 | Commission-error-filtered binary flood mask |
-| `04_grow/centroid_elev.shp` | 4 | Segment centroids with LWSE and LWSE_new values |
+| `04_grow/centroid_elev.shp` | 4 | Segment centroids with LWSE, `outlier` (0/1) and LWSE_new (empty for outliers) |
 | `04_grow/FloodClass.tif` | 4 | Classification: 0 = dry, 1 = seed flood, 2 = grown flood |
 | `04_grow/FloodDepth.tif` | 4 | Flood depth in metres (NaN where non-flood) |
 | `04_grow/units.tif` | 4 | Connected units (`outUnitRaster`); 0 = main unit |

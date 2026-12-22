@@ -13,11 +13,59 @@ Check this file before upgrading a production environment to a new tag.
   peak, highest coverage, lowest cloud) — currently selection is only available
   through the interactive widget, which blocks unattended batch runs.
 - QA / processing-metadata output alongside each result.
-- Module renaming to match the paper's terminology (`raw` → SLAT,
+- Module renaming to match the method names (`raw` → SLAT,
   `filter` → FOR-Filter, `grow` → RS-FloodXDepth, `download` → discovery),
   with backwards-compatible aliases.
 - Small test chip under `examples/data/` so the pipeline can be run without a
   Google Earth Engine account.
+
+---
+
+## [1.0.1] — 2026-12-22
+
+The water-level estimation in `fimsens.grow` is revised.
+**Flood extent and depth differ from 1.0.0 with the same inputs.** To reproduce
+1.0.0, install that version. Re-run `generate_lwse_layers` as well as
+`idw2Flood1`; do not combine files from the two versions.
+
+### Changed
+
+| | 1.0.0 | 1.0.1 |
+|---|---|---|
+| `max_points` (default) | 12 | 5 |
+| `power` (default) | 3 | 2 |
+| Significant KDE peak | density > 0.05 | prominence ≥ 10 % of the density maximum |
+| Outlier | outside −2 / +3 sd of 5 neighbours | difference from the mean of 5 neighbours outside mean ± 2 sd of all differences, as in `fimsens.filter` Rule 3; not judged in units of 5 points or fewer |
+| Outliers are | replaced with an interpolated level | excluded (`LWSE_new` is empty) |
+| Flood map | as given | closed (3 × 3) first, also for the seeds of the growth |
+| Boundary | outer contour | edges of interior holes too |
+| Flood objects, units and growth | 8-connected | 4-connected |
+
+- `connected_units(replace_outliers=...)` is now `exclude_outliers`.
+- With `by_unit=False, max_points=None` the surface is no longer made by
+  `gdal.Grid`.
+
+### Added
+
+- `generate_lwse_layers(add_std=True)`. `False` uses the KDE peak alone,
+  without the standard deviation.
+- Column `outlier` in the centroid file and in `output_shapefile`.
+
+### Fixed
+
+- `generate_lwse_layers` counted no-data (such as 255) in the flood map as
+  flood.
+
+### Checked against
+
+Goldsboro, NC (Hurricane Matthew, 2016, 3 m), 794 aerial-photo points and 15
+high-water marks:
+
+| | Area (km²) | Omission | Commission | Accuracy | High-water marks, RMSE |
+|---|---|---|---|---|---|
+| 1.0.0 | 81.6 | 11.0 % | 17.4 % | 82.6 % | 1.62 m |
+| 1.0.1, `add_std=True` | 77.9 | 12.1 % | 17.8 % | 81.9 % | 1.30 m |
+| 1.0.1, `add_std=False` | 66.9 | 21.4 % | 16.5 % | 78.5 % | 1.71 m |
 
 ---
 
