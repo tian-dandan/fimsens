@@ -47,7 +47,7 @@ command that installs it.
 For testing a specific version without a working copy:
 
 ```bash
-pip install git+https://github.com/tian-dandan/fimsens@v1.0.2
+pip install git+https://github.com/tian-dandan/fimsens@v1.1.0
 ```
 
 The conda environment is still required first — this replaces only the last step
@@ -622,5 +622,5 @@ MIT License — see [LICENSE](../LICENSE) for details.
 If you use FIMsens in your research, please cite:
 
 > Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
-> depth mapping* (Version 1.0.2) [Computer software].
+> depth mapping* (Version 1.1.0) [Computer software].
 > https://github.com/tian-dandan/fimsens

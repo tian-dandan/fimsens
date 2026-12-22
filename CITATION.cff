@@ -9,7 +9,7 @@ authors:
     affiliation: University of Alabama
 repository-code: "https://github.com/tian-dandan/fimsens"
 license: MIT
-version: 1.0.2
+version: 1.1.0
 date-released: "2026-12-22"
 keywords:
   - flood mapping
