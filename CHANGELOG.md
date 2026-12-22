@@ -8,6 +8,14 @@ Check this file before upgrading a production environment to a new tag.
 
 ## [Unreleased]
 
+### Documentation
+
+- The example notebook now maps one event from start to end with one Sentinel-1
+  image (Goldsboro, NC, October 2016) and keeps the output of every step. It
+  runs without clicking; choosing scenes on a map is optional.
+- The examples pass `reference_df` to `rule4_filter_by_distance`, so the distance
+  is measured to the edge of the large flood objects instead of their centre.
+
 ### Planned
 - Programmatic scene-selection strategy for batch processing (nearest to flood
   peak, highest coverage, lowest cloud) — currently selection is only available

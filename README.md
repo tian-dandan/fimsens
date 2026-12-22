@@ -147,9 +147,8 @@ pip install fimsens[all]    # All of the above
 
 ### Download SAR imagery
 
-Downloading is interactive — you search, preview the candidate scenes on a map,
-tick the ones you want, then download. That flow does not compress into a
-snippet, so it lives in **[`examples/01_single_event_interactive.ipynb`](examples/01_single_event_interactive.ipynb)**, which is the
+You search, compare the candidate scenes, choose one and download it. The full
+flow, with the output of every step, is in **[`examples/01_single_event_interactive.ipynb`](examples/01_single_event_interactive.ipynb)**, the
 reference for this stage.
 
 The entry points:
@@ -231,7 +230,7 @@ ref_df = build_reference_layer("output/large_objects.tif", dem, "output/")
 
 filt2 = ObjectFilter(attrs)
 filt2.rule0_remove_small(50).rule1_identify_large().rule2_depression_water() \
-     .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance()
+     .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance(reference_df=ref_df)
 filt2.save_results("output/")
 
 # Keep the objects accepted as water and write the filtered map

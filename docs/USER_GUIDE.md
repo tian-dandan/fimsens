@@ -166,7 +166,7 @@ ref_df = build_reference_layer("output/large_objects.tif", dem, "output/")
 
 filt2 = ObjectFilter(attrs)
 filt2.rule0_remove_small(50).rule1_identify_large().rule2_depression_water() \
-     .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance()
+     .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance(reference_df=ref_df)
 filt2.save_results("output/")
 
 # Keep the objects accepted as water and write the filtered map

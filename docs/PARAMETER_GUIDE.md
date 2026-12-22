@@ -2,7 +2,7 @@
 
 This guide is a companion to `examples/01_single_event_interactive.ipynb`. The recommended workflow is:
 
-1. **Run `examples/01_single_event_interactive.ipynb` from start to finish** with the settings it comes with to verify your environment is set up correctly.
+1. **Run `examples/01_single_event_interactive.ipynb` from start to finish** as it is (Goldsboro, North Carolina, October 2016, one Sentinel-1 image) to verify your environment is set up correctly.
 2. **Come back to this guide** to understand what each parameter controls and how to change it for your own flood event.
 
 All parameters referenced here correspond directly to cells in `examples/01_single_event_interactive.ipynb`.
@@ -25,14 +25,14 @@ These are the first things to change when applying the pipeline to a new event.
 | Variable | Format | Notes |
 |---|---|---|
 | `START_DATE` | `'YYYY-MM-DD'` | Set to just before or at the start of the flood event. |
-| `END_DATE` | `'YYYY-MM-DD'` | Set to just after the flood peak. A 3–5 day window usually captures one Sentinel-1 overpass. |
-| `MAX_CLOUD` | `0`–`100` (%) | Only applies to Sentinel-2 and Landsat. Ignored for S1. Use `≤ 20` for clean optical imagery; raise to `90` if the event was cloudy and you just need scene metadata. |
+| `END_DATE` | `'YYYY-MM-DD'` | Set to just after the flood peak; the day itself is not included. Sentinel-1 passes every few days, so a window of one to three weeks gives several scenes to compare. |
+| `max_cloud` | `0`–`100` (%) | Argument of `GEESearcher.search_all`. Only applies to Sentinel-2 and Landsat, which the notebook does not use. Use `≤ 20` for clean optical imagery; raise to `90` if the event was cloudy and you just need scene metadata. |
 
 ### GEE project
 
 | Variable | Notes |
 |---|---|
-| `GEE_PROJECT` | Your Google Earth Engine project ID (e.g. `'ee-yourname'`). Found at [code.earthengine.google.com](https://code.earthengine.google.com) under your account settings. |
+| `GEE_PROJECT` | Your Google Earth Engine project ID (e.g. `'ee-yourname'`). Found at [code.earthengine.google.com](https://code.earthengine.google.com) under your account settings. Write it in the notebook, or set the environment variable `GEE_PROJECT`. |
 
 ### Output directories
 
@@ -46,24 +46,22 @@ ROOT = r'D:\floods\mississippi_2023'
 
 ## Stage 1 — Download
 
-### Scene selection (interactive widget)
+### Scene selection
 
-After running the search cell, a colour-coded table shows all available scenes. Use the preview map and checkbox widget to select which to download.
+The notebook lists the scenes found, shows a quick look of each one and picks one by date. For browsing on a map and ticking scenes, use `GEEPreview`; section 1.4 shows how.
 
 **Choosing a Sentinel-1 scene:**
-- Pick the scene **closest to the flood peak** in time.
+- Pick the scene **closest to the flood peak** in time that covers the whole study area.
 - If both ascending and descending passes are available, prefer the one with a lower incidence angle over the flooded area (descending orbits are standard for mid-latitudes).
 - VV+VH dual-polarisation products are automatically filtered. VV is the primary band for open-water detection; VH is more sensitive to flooded vegetation.
 
-### Download resolution
+### Download settings (`GEEDownloader`)
 
-| Variable | Default | Options | Notes |
+| Parameter | Default | Options | Notes |
 |---|---|---|---|
-| `SCALE_S1` | `10` | `10`, `20` | Sentinel-1 native resolution is 10 m. Use 20 m only if storage is limited or the scene is very large. |
-| `SCALE_S2` | `10` | `10`, `20` | Sentinel-2 10 m bands (B2 B3 B4 B8). Use 20 m for the SWIR bands (B11 B12). |
-| `SCALE_LANDSAT` | `30` | `30` | Landsat native resolution. |
-| `TILE_SIZE` | `1000` | `512`–`2000` | Number of pixels per download tile. Reduce to `512` if GEE returns a "request size too large" error. |
-| `INNER_THREADS` | `10` | `4`–`20` | Concurrent tile downloads. Reduce to `4` on slow or metered connections. |
+| `target_scale` | `10` | `10`–`30` | Pixel size in metres. Sentinel-1 and the main Sentinel-2 bands: 10; Landsat: 30. Use 20 for Sentinel-1 only if storage is limited or the scene is very large. |
+| `tile_size` | `1000` | `512`–`2000` | Number of pixels per download tile. Reduce to `512` if GEE returns a "request size too large" error. |
+| `inner_threads` | `10` | `4`–`20` | Concurrent tile downloads. Reduce to `4` on slow or metered connections. |
 
 ### DEM selection
 
@@ -176,14 +174,14 @@ they are 0 in the output.
 | `min_back` | `100` | Fill interior holes ≤ this many pixels before labeling. Increase to `500` if objects have large internal gaps from SAR layover or shadow. |
 | `connectivity` | `2` | `1` = 4-connected (cardinal only); `2` = 8-connected (includes diagonals). Keep `2` for flood mapping. |
 
-### 3.2 DEM grid
+### DEM grid
 
 The DEM must have the same grid as the flood map, otherwise
 `add_depression_attributes` stops with an error. Use
 `dem_path = align_rasters(dem, flood_map, output)` first, and the path it returns
 afterwards.
 
-### 3.3 Filter rules
+### 3.4 Filter rules
 
 **Rule 0 — Remove small objects**
 
@@ -211,7 +209,8 @@ afterwards.
 
 | Parameter | Default | When to change |
 |---|---|---|
-| `distance_threshold` | `'auto'` | Auto uses KMeans to find the near/far gap in log-distance space. Override with a fixed pixel distance (e.g. `1300`) if auto-split produces poor results — check the distance histogram plot in the notebook. |
+| `distance_threshold` | `'auto'` | Auto uses KMeans to find the near/far gap in log-distance space. Override with a fixed pixel distance (e.g. `1300`) if auto-split produces poor results. |
+| `reference_df` | `None` | Table from `build_reference_layer`. If given, distance is measured to the edge of the large objects instead of their centre. Recommended for large, irregular floods; the notebook uses it. |
 
 ---
 
@@ -246,7 +245,12 @@ Change in Section 0:
 ```python
 START_DATE = '...'
 END_DATE   = '...'
-MAX_CLOUD  = 10    # strict cloud filter for optical
+```
+
+In Stage 1, search with a strict cloud filter and pick a Sentinel-2 scene:
+```python
+results = GEESearcher().search_all(AOI, START_DATE, END_DATE, max_cloud=10)
+scenes  = results['s2']
 ```
 
 Change in Stage 2:
@@ -317,4 +321,5 @@ n_points = 100
 | `04_grow/FloodClass.tif` | 4 | Classification: 0 = dry, 1 = seed flood, 2 = grown flood |
 | `04_grow/FloodDepth.tif` | 4 | Flood depth in metres (NaN where non-flood) |
 | `04_grow/units.tif` | 4 | Connected units (`outUnitRaster`); 0 = main unit |
-| `04_grow/flood_depth_overview.png` | 4 | Summary visualisation |
+| `04_grow/lwse_used.shp` | 4 | Water levels with unit, outlier flag and the level used (`output_shapefile`) |
+| `flood_extent_depth.png` | 4 | Figure of flood extent and depth |
