@@ -17,6 +17,7 @@ Usage
 from __future__ import annotations
 
 import contextlib
+import glob
 import os
 import sys
 import time
@@ -146,6 +147,7 @@ def direct_download(
     tile_size: int = 1000,
     n_threads: int = 10,
     block_threshold: int = 10_000,
+    footprint: Optional[ee.Geometry] = None,
 ) -> str:
     """
     Download a GEE image to a single mosaicked GeoTIFF.
@@ -163,16 +165,35 @@ def direct_download(
     tile_size        : download tile side in pixels
     n_threads        : concurrent download threads
     block_threshold  : pixel threshold above which the image is split into blocks
+    footprint        : optional image footprint (WGS-84). When given, the download
+                       is restricted to footprint ∩ AOI: the grid is clipped to the
+                       intersection's bounding box and tiles that fall outside the
+                       footprint are skipped instead of downloaded as all-nodata.
     """
     from pyproj import Proj
+    from shapely.geometry import box, shape
+    from shapely.ops import transform as shp_transform
 
     os.makedirs(workspace, exist_ok=True)
     q     = Queue()
     out_q = Queue()
 
     x1, y1, x2, y2 = map(float, extent_gcs.split(","))
+    # The UTM zone is derived from the FULL AOI, before any footprint clipping, so
+    # that the image, JRC and DEM all land in the same CRS even though each covers
+    # a different area. Deriving it from the clipped extent can pick a neighbouring
+    # zone and leave the downstream stages with misaligned rasters.
     lon, lat = ee.Geometry.BBox(x1, y1, x2, y2).centroid(maxError=1).coordinates().getInfo()
     crs_code = get_utm_zone_and_crs(lat, lon)
+
+    fp_ll = None
+    if footprint is not None:
+        fp_ll = shape(footprint.getInfo()).intersection(box(x1, y1, x2, y2))
+        if fp_ll.is_empty:
+            print(f"  [WARNING] {polygon_id}: image does not overlap the AOI — nothing to download.")
+            return polygon_id
+        x1, y1, x2, y2 = fp_ll.bounds
+        print(f"  Image ∩ AOI : {x1:.5f},{y1:.5f},{x2:.5f},{y2:.5f}")
 
     utm_prj  = ee.Projection(crs_code).atScale(target_scale)
     geeimg   = geeimg.reproject(utm_prj)
@@ -185,6 +206,7 @@ def direct_download(
     proj_crs  = crs_code   # e.g. "EPSG:32615"
 
     wp       = Proj(crs_code)
+    fp_utm   = shp_transform(lambda xs, ys: wp(xs, ys), fp_ll) if fp_ll is not None else None
     ub       = np.array(wp([x1, x2, x2, x1], [y1, y1, y2, y2]))
     ub      -= ub % 60
     west,  east  = ub[0].min(), ub[0].max()
@@ -198,16 +220,29 @@ def direct_download(
     # ── Inner helper: one block ────────────────────────────────────────────────
     def _download_block(block_id, _rdim, _porigin, _transform, outname):
         tg = int(np.ceil(_rdim[0] / tile_size)), int(np.ceil(_rdim[1] / tile_size))
-        ptiles = []
+        ptiles  = []
+        skipped = 0
         for ti in range(tg[0]):
             for tj in range(tg[1]):
                 ti0 = max(_porigin[0], _porigin[0] + ti * tile_size)
                 ti1 = min(_porigin[0] + (ti + 1) * tile_size, _porigin[0] + _rdim[0])
                 tj0 = max(_porigin[1], _porigin[1] + tj * tile_size)
                 tj1 = min(_porigin[1] + (tj + 1) * tile_size, _porigin[1] + _rdim[1])
+                if fp_utm is not None:
+                    tx0, tx1 = (_transform[2] + t * _transform[0] for t in (ti0, ti1))
+                    ty0, ty1 = (_transform[5] + t * _transform[4] for t in (tj0, tj1))
+                    tile_box = box(min(tx0, tx1), min(ty0, ty1), max(tx0, tx1), max(ty0, ty1))
+                    if not fp_utm.intersects(tile_box):
+                        skipped += 1
+                        continue
                 ptiles.append([ti0, ti1, tj0, tj1])
 
-        print(f"  Downloading {len(ptiles)} tiles for {block_id} using {n_threads} threads …")
+        if not ptiles:
+            print(f"  {block_id}: entirely outside the image footprint – skipped.")
+            return
+
+        extra = f" ({skipped} outside footprint, skipped)" if skipped else ""
+        print(f"  Downloading {len(ptiles)} tiles for {block_id} using {n_threads} threads …{extra}")
         for idx, tile in enumerate(ptiles):
             q.put((idx, tile))
         for _ in range(n_threads):
@@ -280,6 +315,43 @@ def direct_download(
     return polygon_id
 
 
+def merge_blocks(workspace: str, pid: str) -> str:
+    """
+    Resolve the single GeoTIFF for `pid`, mosaicking per-block files if needed.
+
+    direct_download writes Case<pid>.tif for an AOI that fits in one block, but
+    Case<pid>_p<ix>_<iy>.tif for one that exceeded block_threshold. Every stage
+    downstream wants a single file either way.
+
+    Returns the path to <workspace>/Case<pid>.tif.
+    """
+    from osgeo import osr
+
+    merged = os.path.join(workspace, f"Case{pid}.tif")
+    if os.path.exists(merged):
+        return merged
+
+    blocks = sorted(glob.glob(os.path.join(workspace, f"Case{pid}_p*.tif")))
+    if not blocks:
+        raise FileNotFoundError(
+            f"No download found for '{pid}' in {workspace} — "
+            f"expected Case{pid}.tif or Case{pid}_p*.tif"
+        )
+
+    print(f"  Mosaicking {len(blocks)} blocks → {os.path.basename(merged)}")
+    opts = gdal.WarpOptions(format="GTiff", multithread=True, resampleAlg="nearest")
+    with suppress_stderr():
+        gdal.Warp(merged, blocks, options=opts)
+
+    ds   = gdal.Open(merged)
+    srs  = osr.SpatialReference(wkt=ds.GetProjection())
+    epsg = srs.GetAuthorityCode(None)
+    ds   = None
+    if epsg:
+        _embed_crs(merged, f"EPSG:{epsg}", esri_format=True)
+    return merged
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  High-level downloader class
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -315,6 +387,44 @@ class GEEDownloader:
         self.block_threshold = block_threshold
         os.makedirs(workspace, exist_ok=True)
 
+    # ── AOI fitting ───────────────────────────────────────────────────────────
+
+    def fit_extent_to_images(self, records: List[Dict]) -> str:
+        """
+        Shrink this downloader's AOI to the ground the selected images actually cover.
+
+        Takes the union of (footprint ∩ AOI) over every record, then its bounding box,
+        and adopts that as the new extent. Satellite images are additionally clipped to
+        their own footprint at download time; this exists so that JRC and the DEM — which
+        are global layers and would otherwise fill the entire AOI box — do not span ground
+        no image reaches. With several images the union still covers all of them, so the
+        auxiliary layers stay valid for every scene.
+
+        Returns the new "xmin,ymin,xmax,ymax". Leaves the extent untouched if nothing overlaps.
+        """
+        from shapely.geometry import box, shape
+        from shapely.ops import unary_union
+
+        aoi   = box(*map(float, self.extent_gcs.split(",")))
+        parts = []
+        for rec in records:
+            covered = shape(ee.Image(rec["image_id"]).geometry().getInfo()).intersection(aoi)
+            if not covered.is_empty:
+                parts.append(covered)
+
+        if not parts:
+            print("  [WARNING] No image overlaps the AOI — extent left unchanged.")
+            return self.extent_gcs
+
+        bounds     = unary_union(parts).bounds
+        old        = self.extent_gcs
+        self.extent_gcs = ",".join(f"{v:.6f}" for v in bounds)
+        dropped    = 100 * (1 - box(*bounds).area / aoi.area)
+        print(f"  AOI            : {old}")
+        print(f"  Fitted to {len(parts)} image(s) : {self.extent_gcs}")
+        print(f"  → {dropped:.0f}% of the AOI box dropped from JRC / DEM downloads")
+        return self.extent_gcs
+
     # ── Single image ──────────────────────────────────────────────────────────
 
     def download_image(
@@ -342,7 +452,8 @@ class GEEDownloader:
             raise ValueError(f"Unknown sensor '{sensor}'. Use: {list(SENSOR_BANDS)}")
 
         bands = SENSOR_BANDS[sensor]
-        img   = ee.Image(image_id).select(bands)
+        src   = ee.Image(image_id)
+        img   = src.select(bands)
 
         if sensor == "S2":
             img = img.multiply(0.0001).clamp(0.0, 1.0).toFloat()
@@ -355,7 +466,11 @@ class GEEDownloader:
             units = "backscatter dB"
 
         res = scale or self.target_scale
-        pid = f"{sensor}_{date.replace('-','')}_{image_id.split('/')[-1][:18]}"
+        # The full scene ID, not a prefix of it: truncating S1 IDs to their first
+        # 18 characters yields "S1D_IW_GRDH_1SDV_2" for every descending scene, so
+        # two different scenes acquired on the same date overwrote — or worse,
+        # silently sat beside — each other's block files.
+        pid = f"{sensor}_{date.replace('-','')}_{image_id.split('/')[-1]}"
 
         print(f"\n{'─'*60}")
         print(f"  Sensor : {sensor}")
@@ -374,6 +489,7 @@ class GEEDownloader:
             tile_size=self.tile_size,
             n_threads=self.inner_threads,
             block_threshold=self.block_threshold,
+            footprint=src.geometry(),
         )
         return pid
 

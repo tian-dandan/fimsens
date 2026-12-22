@@ -198,15 +198,22 @@ def _compute_lwse(values: np.ndarray) -> float:
         return float(np.nanmean(valid))
 
 
-def compute_segment_lwse(segments_df: pd.DataFrame) -> pd.DataFrame:
+def compute_segment_lwse(segments_df: pd.DataFrame, pixel_size=(0.0, 0.0)) -> pd.DataFrame:
     """
     Aggregate boundary pixels into one centroid row per
     (object_id, contour_id, segment_id), computing LWSE for each.
 
+    ``pixel_size`` is the signed (x, y) pixel size of the label raster; half of
+    it moves ``seed_x`` / ``seed_y`` from the pixel corner to its centre.
+
     Returns
     -------
     DataFrame with columns:
-        object_id, contour_id, segment_id, x, y, col, row, LWSE
+        object_id, contour_id, segment_id, x, y, col, row, seed_x, seed_y, LWSE
+
+    ``seed_x`` / ``seed_y`` is the centre of the segment's middle boundary
+    pixel. A centroid can fall outside its own flood object; this position
+    never does, and :func:`fimsens.grow.idw2Flood1` uses it to find the object.
     """
     records = []
     for (obj_id, c_id, seg_id), grp in segments_df.groupby(
@@ -216,6 +223,7 @@ def compute_segment_lwse(segments_df: pd.DataFrame) -> pd.DataFrame:
         lwse = _compute_lwse(elevs)
         if np.isnan(lwse):
             continue
+        middle = grp.iloc[len(grp) // 2]
         records.append(
             {
                 "object_id": int(obj_id),
@@ -225,6 +233,8 @@ def compute_segment_lwse(segments_df: pd.DataFrame) -> pd.DataFrame:
                 "y": float(grp["y"].mean()),
                 "col": float(grp["col"].mean()),
                 "row": float(grp["row"].mean()),
+                "seed_x": float(middle["x"]) + pixel_size[0] / 2,
+                "seed_y": float(middle["y"]) + pixel_size[1] / 2,
                 "LWSE": lwse,
             }
         )
@@ -316,7 +326,9 @@ def generate_lwse_layers(
     output_boundary_path : str
         Output shapefile — boundary pixels with elevation.
     output_centroid_path : str
-        Output shapefile — segment centroids with LWSE and LWSE_new.
+        Output shapefile — segment centroids with LWSE (KDE peak plus the
+        standard deviation of that mode), LWSE_new (outliers replaced using all
+        points) and seed_x / seed_y (a position on the flood object itself).
     n_points : int
         Boundary pixels per segment. Default 200. Lower to 100 for finer
         spatial resolution on large flood objects; raise to 500 for smoother
@@ -367,7 +379,7 @@ def generate_lwse_layers(
     bnd_gdf.to_file(output_boundary_path)
 
     print("  Computing LWSE per segment...")
-    cent_df = compute_segment_lwse(segs_df)
+    cent_df = compute_segment_lwse(segs_df, pixel_size=(transform.a, transform.e))
     print(f"  {len(cent_df)} segments with valid LWSE")
 
     print("  Filtering LWSE outliers (IDW)...")

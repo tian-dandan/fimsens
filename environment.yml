@@ -43,7 +43,7 @@ dependencies:
   - opencv>=4.7
   - tqdm>=4.64
 
-  # ── Optional: faster region grow (fimsens[numba]) ──────────────────────
+  # ── JIT compiler: required by fimsens.grow, speeds up raw.regionGrow ────
   - numba>=0.57
 
   # ── Optional: plotting (fimsens[viz]) ──────────────────────────────────

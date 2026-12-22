@@ -86,6 +86,7 @@ _HINTS = {
     "pyproj": _CORE_HINT,
     "cv2": _CORE_HINT,
     "tqdm": _CORE_HINT,
+    "numba": _CORE_HINT,
 }
 
 

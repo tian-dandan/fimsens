@@ -33,10 +33,14 @@ def postProcess(inImg, outImg, minObject=100, minHoleSize=10000):
     3. Remove objects smaller than *minObject* pixels.
     4. Fill holes smaller than *minHoleSize* pixels.
 
+    No-data pixels (255 in flood.tif: outside the image) are never water; they
+    are 0 in the output.
+
     Parameters
     ----------
     inImg : str
-        Path to the input binary flood raster (0/1, uint8).
+        Path to the input binary flood raster (0/1, uint8). Pixels equal to the
+        raster's no-data value are ignored.
     outImg : str
         Path for the output cleaned raster.
     minObject : int
@@ -51,7 +55,10 @@ def postProcess(inImg, outImg, minObject=100, minHoleSize=10000):
         image   = src.read(1)           # 2-D uint8 array
         profile = src.profile.copy()
 
-    mask = image.astype(bool)           # work in boolean throughout
+        nodata  = src.nodata
+
+    valid = np.ones(image.shape, dtype=bool) if nodata is None else image != nodata
+    mask  = image.astype(bool) & valid  # work in boolean throughout
 
     # ── Morphological closing ────────────────────────────────────────────────
     struct3 = np.ones((3, 3), dtype=bool)
@@ -69,6 +76,9 @@ def postProcess(inImg, outImg, minObject=100, minHoleSize=10000):
     # ── Fill small holes ─────────────────────────────────────────────────────
     print(f"Post-processing: filling holes < {minHoleSize:,} px …")
     mask = remove_small_holes(mask, area_threshold=minHoleSize, connectivity=2)
+
+    # Closing and hole filling can spread into no-data; take it out again
+    mask &= valid
 
     # ── Write ────────────────────────────────────────────────────────────────
     out_array = mask.astype(np.uint8)

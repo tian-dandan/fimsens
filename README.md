@@ -71,9 +71,49 @@ while most true flood area was retained.
 the surviving flood objects with a DEM. For each object it estimates a local
 water-surface elevation, then asks whether nearby low-lying terrain should be
 underwater at that level; where the terrain is hydrologically consistent, the
-area is added as reconstructed inundation. Depth is the difference between the
-estimated water surface and ground elevation. In the reference case mapped flood
-area grew from 38 to 73 km² and omission error fell from ~41 % to 2 %.
+area is added as reconstructed inundation. Water levels are interpolated only
+within **hydraulically connected units**: a pond on high ground keeps its own
+level, limited to the spill elevation of its depression, and neither raises the
+valley water surface nor is lowered by it. Depth is the difference between the
+estimated water surface and ground elevation.
+
+## What's new in 1.0.0
+
+Changes since v0.2.0. The full list is in [`CHANGELOG.md`](CHANGELOG.md).
+
+### Flood growing and depth (`fimsens.grow`)
+
+| | v0.2.0 | v1.0.0 |
+|---|---|---|
+| Water-level interpolation | one surface for the whole scene | a separate surface for each hydraulically connected unit |
+| Water ponded on high ground | could raise the water level around it and flood slopes that water cannot reach | affects only its own depression, up to the spill elevation |
+| `max_points` | had no effect; all points were always used | works: 12 nearest points by default, `None` for all |
+| DEM no-data | flood could grow into it | treated as missing |
+| Outputs | depth and class | also an optional map of the connected units (`outUnitRaster`) |
+
+- **Connected units.** Two water bodies share a unit when water could pass
+  between them at their estimated levels. `tolerance` (default 0.5 m) sets how
+  readily they are joined, and `by_unit=False` turns the units off.
+- **`connected_units`** exposes the same step for plain NumPy arrays.
+
+### Download (`fimsens.download`)
+
+- **Downloads follow the image footprint.** Tiles outside the scene are skipped
+  instead of being downloaded as no-data.
+- **`GEEDownloader.fit_extent_to_images`** shrinks the area of interest to what
+  the selected images cover, so the permanent-water mask and DEM are not
+  downloaded for ground no image reaches.
+- **`merge_blocks`** joins the blocks of a large download into one GeoTIFF.
+- **File names contain the full scene ID**, so two scenes from the same date no
+  longer overwrite each other.
+
+### Upgrading from v0.2.0
+
+- Flood extent and depth change with the same inputs. To reproduce v0.2.0, pass
+  `by_unit=False, max_points=None` to `idw2Flood1`.
+- Re-run `generate_lwse_layers`: the centroid file needs two new columns,
+  `seed_x` and `seed_y`.
+- `numba` is now required. `environment.yml` installs it.
 
 ## Installation
 
@@ -125,7 +165,6 @@ outside that environment:
 ```bash
 pip install fimsens[gee]    # Google Earth Engine download tools
 pip install fimsens[viz]    # matplotlib visualisation
-pip install fimsens[numba]  # Numba JIT for faster region grow
 pip install fimsens[all]    # All of the above
 ```
 
@@ -157,59 +196,78 @@ which is why `leeFilt` below defaults to `db_input=True`.
 ### Raw flood mapping
 
 ```python
-from fimsens.raw import leeFilt, region_split, bimodalFit, filterOutliers, interpFlood, regionGrow, postProcess
+from fimsens.raw import (
+    leeFilt, imagePrep, regionGrow, region_split,
+    bimodalFit, filterOutliers, interpFlood, postProcess,
+)
 
 workspace = "output/"
 
 # 1. Speckle filter
 leeFilt("data/S1.tif", "output/S1_lee.tif", window_size=7, enl=4.9)
 
-# 2. Adaptive tile splitting
-region_split(workspace, "output/S1_lee.tif", threshold=0.3, tile_size=5000, levels=4)
+# 2. Put the image and the JRC permanent-water seed on one grid
+#    -> rs_band.tif, jrc_seed.tif
+imagePrep(["output/S1_lee.tif"], "data/jrc_occurrence.tif", workspace, threshold=20)
 
-# 3. Bimodal gamma threshold fitting
-bimodalFit(workspace, "output/S1_lee.tif", "output/regions.shp", gamma="18 31 1 2")
-
-# 4. Outlier filtering
-filterOutliers(workspace, "output/threshold.shp", BC=0.555)
-
-# 5. IDW flood classification
-interpFlood(workspace, "output/threshold_filtered.shp", "threshold", "output/S1_lee.tif", power=2.0)
-
-# 6. Region grow from JRC seed
-#    `threshold` has NO default on purpose — the right value depends on the
+# 3. Initial water map: grow from the seed  -> water_connect.tif
+#    `threshold` has NO default on purpose - the right value depends on the
 #    sensor and polarisation, and a wrong one fails silently:
 #      S1 VV open water   -15 to -18 dB      S1 VH open water   -20 to -23 dB
 #      S1 VV wind-roughened   -12 to -15 dB  optical NIR [0-1]  0.08 to 0.12
-regionGrow(workspace, "data/jrc_seed.tif", "output/S1_lee.tif", threshold=-15)
+regionGrow(workspace, "output/jrc_seed.tif", "output/rs_band.tif", threshold=-15)
 
-# 7. Morphological post-processing
-postProcess("output/water_connect.tif", "output/flood_clean.tif", minObject=100, minHoleSize=10000)
+# 4. Find tiles that mix water and land. Needs the 0/1 water map, not the image
+#    -> regions.shp
+region_split(workspace, "output/water_connect.tif", threshold=0.3, tile_size=5000, levels=4)
+
+# 5. Fit a water/land threshold in each tile  -> threshold.shp
+bimodalFit(workspace, "output/rs_band.tif", "output/regions.shp")
+
+# 6. Drop unreliable thresholds  -> threshold_filtered.shp
+filterOutliers(workspace, "output/threshold.shp", BC=0.555)
+
+# 7. Interpolate the thresholds and classify  -> flood.tif
+interpFlood(workspace, "output/threshold_filtered.shp", "threshold", "output/rs_band.tif", power=2.0)
+
+# 8. Morphological post-processing
+postProcess("output/flood.tif", "output/flood_clean.tif", minObject=100, minHoleSize=10000)
 ```
 
 ### Commission error filtering
 
 ```python
+import numpy as np, rasterio
 from fimsens.filter import (
-    generate_flood_objects, compute_object_attributes,
-    build_reference_layer, add_depression_attributes,
-    ObjectFilter
+    align_rasters, generate_flood_objects, compute_object_attributes,
+    build_reference_layer, add_depression_attributes, ObjectFilter,
 )
 
-fim_objs, meta, n = generate_flood_objects("output/flood_clean.tif", "output/fim_objects.tif")
-attrs = compute_object_attributes(fim_objs, meta, dem_path="data/dem.tif")
+# The DEM must be on the grid of the flood map. Use the returned path: it is the
+# original file if the grids already match.
+dem = align_rasters("data/dem.tif", "output/flood_clean.tif", "output/dem_aligned.tif")
 
+fim_objs, meta, n = generate_flood_objects("output/flood_clean.tif", "output/fim_objects.tif")
+attrs = compute_object_attributes(fim_objs, meta, dem_path=dem)
+attrs = add_depression_attributes(attrs, fim_objs, dem, pix_area_m2=100)   # 10 m pixels
+
+# Water levels of the large, confirmed objects serve as the reference
 filt = ObjectFilter(attrs)
 filt.rule0_remove_small(50).rule1_identify_large()
-
 filt.save_large_objects(fim_objs, "output/large_objects.tif", meta)
-ref_df = build_reference_layer("output/large_objects.tif", "data/dem.tif", "output/")
+ref_df = build_reference_layer("output/large_objects.tif", dem, "output/")
 
-attrs = add_depression_attributes(attrs, fim_objs, "data/dem.tif", pix_area_m2=100)
 filt2 = ObjectFilter(attrs)
 filt2.rule0_remove_small(50).rule1_identify_large().rule2_depression_water() \
      .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance()
 filt2.save_results("output/")
+
+# Keep the objects accepted as water and write the filtered map
+df = filt2.get_results()
+keep = df.loc[df["predict"].isin([1, 2, 5, 7]), "ID"]
+meta.update(dtype="uint8", nodata=255)
+with rasterio.open("output/flood_filtered.tif", "w", **meta) as dst:
+    dst.write(np.isin(fim_objs, keep).astype("uint8"), 1)
 ```
 
 ### Flood grow and depth estimation
@@ -218,8 +276,8 @@ filt2.save_results("output/")
 from fimsens.grow import generate_lwse_layers, idw2Flood1
 
 generate_lwse_layers(
-    input_image="output/flood_clean.tif",
-    dem_path="data/dem.tif",
+    input_image="output/flood_filtered.tif",   # same map as floodSeedRaster below
+    dem_path=dem,                           # from align_rasters above
     n_points=200,
     min_pixels=20,
     k_neighbors=5,
@@ -230,15 +288,17 @@ generate_lwse_layers(
 idw2Flood1(
     fcName="output/centroid_elev.shp",
     fieldName="LWSE_new",
-    demName="data/dem.tif",
-    floodSeedRaster="output/flood_clean.tif",
+    demName=dem,
+    floodSeedRaster="output/flood_filtered.tif",
     idw_temp="output/idw_temp.tif",
     outRaster="output/FloodDepth.tif",
     outClassRaster="output/FloodClass.tif",
     output_shapefile="output/reprojected.shp",
     alignedSeedRaster="output/aligned_seed.tif",
-    max_points=12,
+    max_points=12,                          # nearest points per pixel; None = all
     power=3.0,
+    tolerance=0.5,                          # m; see "What's new in 1.0.0"
+    outUnitRaster="output/units.tif",       # optional, to inspect the units
 )
 ```
 
@@ -252,7 +312,7 @@ If you use FIMsens in your research, please cite it. GitHub renders a
 "Cite this repository" button from `CITATION.cff`, which also produces BibTeX.
 
 > Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
-> depth mapping* (Version 0.2.0) [Computer software].
+> depth mapping* (Version 1.0.0) [Computer software].
 > https://github.com/tian-dandan/fimsens
 
 <!-- Replace with the archived release once a Zenodo DOI exists, and with the

@@ -9,8 +9,8 @@ authors:
     affiliation: University of Alabama
 repository-code: "https://github.com/tian-dandan/fimsens"
 license: MIT
-version: 0.2.0
-date-released: "2026-08-18"
+version: 1.0.0
+date-released: "2026-12-21"
 keywords:
   - flood mapping
   - flood inundation

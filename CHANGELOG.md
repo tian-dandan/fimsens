@@ -21,6 +21,86 @@ Check this file before upgrading a production environment to a new tag.
 
 ---
 
+## [1.0.0] — 2026-12-21
+
+`fimsens.grow` now interpolates water levels within hydraulically connected
+units, from the 12 nearest points. **Flood extent and depth differ from 0.2.0
+with the same inputs**; pass `by_unit=False, max_points=None` to `idw2Flood1` to
+reproduce 0.2.0.
+
+### ⚠ Breaking
+
+- **`grow.idw2Flood1` interpolates per connected unit by default**
+  (`by_unit=True`). Before, one IDW surface was made from all points by plan
+  distance, so ponds on high ground raised the surface around them and flooded
+  slopes that water could not reach. Existing calls run unchanged, but give
+  different results.
+- **`max_points` now works, in `idw2Flood` and `idw2Flood1`.** The default of 12
+  was passed to GDAL's `invdist`, which ignores it unless a search radius is set
+  too, so every earlier version used all points. Now the 12 nearest points are
+  used (with `by_unit=True`, of the same unit). `max_points=None` or `0` uses all
+  points.
+- **The centroid shapefile needs the new columns `seed_x` / `seed_y`.** Files
+  written by earlier versions raise a `ValueError` with instructions; re-run
+  `generate_lwse_layers`, or pass `by_unit=False`.
+- With `by_unit=True`, `idw_temp` and `output_shapefile` are results rather than
+  scratch files: the water surface, and the LWSE points with `unit`, `spill`,
+  `capped` and `level_used`.
+- `numba` is a core dependency (it was optional).
+
+### Added
+
+- `idw2Flood1(by_unit, tolerance, k_neighbors, outUnitRaster)`.
+- `grow.connected_units` — the partition and per-unit surface on plain arrays.
+- `tests/test_grow_units.py` and `tests/test_postprocess.py`, the first automated
+  tests.
+- `download.merge_blocks`, and an optional image `footprint` in
+  `direct_download` that skips tiles outside the scene.
+- `download.GEEDownloader.fit_extent_to_images` — shrinks the AOI to the ground
+  the selected images cover, so JRC and DEM downloads do not exceed it.
+
+### Fixed
+
+- **`raw.postProcess` counted no-data as water.** Pixels outside the image (255
+  in `flood.tif`) became flood in `flood_clean.tif` and in every later result.
+  Re-run scenes that do not fill their rectangle, such as an area of interest
+  crossing the edge of the swath. Other scenes are not affected.
+- **Growth could enter DEM no-data.** No-data values such as `-9999` or `-inf`
+  satisfied `DEM < LWSE`. They are now treated as missing in `idw2Flood` and
+  `idw2Flood1`.
+- **Two scenes from the same date could overwrite each other.** Downloaded files
+  were named with the first 18 characters of the scene ID, which are identical
+  for many Sentinel-1 scenes. The full ID is used now, so file names are longer.
+
+### Documentation
+
+- The Quick Start code in the README and user guide failed: `region_split` was
+  given the image instead of the 0/1 water map. Corrected there and in the
+  example notebook, whose Stage 2 now runs in the right order, together with
+  outdated function names, defaults and parameter descriptions in both guides.
+- README introduces the new features and what changed since 0.2.0.
+- Signatures in the user guide corrected to the order introduced in 0.2.0.
+
+### Checked against
+
+- `by_unit=False, max_points=None` equals stored 0.2.0 results pixel for pixel in
+  two Sentinel-1 areas (US Midwest, 2019).
+- Effect of the units alone, measured with `max_points=None`: in these two areas
+  the flooded area changes by less than 2 %. In Goldsboro, NC (Hurricane
+  Matthew, 2016, 3 m) it goes from 93.2 to 80.5 km², and the area grown outside
+  the river valley from 14.9 to 3.4 km²; accuracy at 794 aerial-photo points is
+  unchanged (82.4 % → 82.7 %).
+- The default of 12 nearest points has only been tested on synthetic data.
+
+### Known limitations
+
+- Valley water levels are still low in the Goldsboro case: about 1 m below
+  surveyed high-water marks, which record the peak two days before the image.
+- The partition was checked in three areas only. In terrain cut up by levees,
+  inspect `outUnitRaster` and adjust `tolerance`.
+
+---
+
 ## [0.2.0] — 2026-08-18
 
 First release after a full audit of the merge from `Components_v1` into the

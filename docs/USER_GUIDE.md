@@ -1,4 +1,4 @@
-# FIMsens — User Guide v2
+# FIMsens — User Guide
 
 **FIMsens** is a Python package for SAR and optical flood inundation mapping (FIM). It provides a complete pipeline from satellite image download through raw flood detection, commission-error filtering, and water surface elevation estimation with depth mapping.
 
@@ -61,7 +61,6 @@ outside that environment:
 ```bash
 pip install fimsens[gee]    # Google Earth Engine download tools
 pip install fimsens[viz]    # matplotlib visualisation
-pip install fimsens[numba]  # Numba JIT for faster region grow
 pip install fimsens[all]    # All of the above
 ```
 
@@ -78,62 +77,104 @@ The example below follows the full SAR flood mapping pipeline. Each section belo
 
 ```python
 import ee
-ee.Authenticate()
-ee.Initialize()
+ee.Authenticate()                       # once per computer
+ee.Initialize(project="ee-yourname")
 
-from fimsens.download import GEESearcher, GEEDownloader
+from fimsens.download import GEESearcher, GEEDownloader, merge_blocks
 
-searcher = GEESearcher()
-results = searcher.search(
-    aoi="path/to/aoi.shp",
-    start_date="2023-09-01",
-    end_date="2023-09-30",
-    collection="COPERNICUS/S1_GRD",
-)
+results = GEESearcher().search_all("path/to/aoi.shp", "2023-09-01", "2023-09-30")
+print(GEESearcher.to_dataframe(results))        # compare the scenes found
+scenes = [results["s1"][0]]                     # pick the one(s) you want
 
-downloader = GEEDownloader()
-downloader.direct_download(results[0], output_dir="data/")
+dl = GEEDownloader("data/", results["extent_gcs"], target_scale=10)
+dl.fit_extent_to_images(scenes)                 # limit JRC and DEM to the imaged area
+s1_id  = dl.download_images(scenes)[0]
+jrc_id = dl.download_jrc()
+dem_id = dl.download_dem("Copernicus GLO-30", ee_geometry=results["ee_geometry"])
+
+# A large download is split into blocks; merge_blocks returns one file either way
+s1_path, jrc_path, dem_path = (merge_blocks("data/", i) for i in (s1_id, jrc_id, dem_id))
 ```
+
+The steps below call these files `data/S1.tif`, `data/jrc_occurrence.tif` and
+`data/dem.tif`. To choose scenes on a map instead, use
+`examples/01_single_event_interactive.ipynb`.
 
 ### Step 2 — Raw flood mapping
 
 ```python
-from fimsens.raw import leeFilt, region_split, bimodalFit, filterOutliers, interpFlood, regionGrow, postProcess
+from fimsens.raw import (
+    leeFilt, imagePrep, regionGrow, region_split,
+    bimodalFit, filterOutliers, interpFlood, postProcess,
+)
 
 workspace = "output/"
 
+# 1. Speckle filter
 leeFilt("data/S1.tif", "output/S1_lee.tif", window_size=7, enl=4.9)
-region_split(workspace, "output/S1_lee.tif", threshold=0.3, tile_size=5000, levels=4)
-bimodalFit(workspace, "output/S1_lee.tif", "output/regions.shp", gamma="18 31 1 2")
+
+# 2. Put the image and the JRC permanent-water seed on one grid
+#    -> rs_band.tif, jrc_seed.tif
+imagePrep(["output/S1_lee.tif"], "data/jrc_occurrence.tif", workspace, threshold=20)
+
+# 3. Initial water map: grow from the seed  -> water_connect.tif
+#    `threshold` has NO default on purpose - the right value depends on the
+#    sensor and polarisation, and a wrong one fails silently:
+#      S1 VV open water   -15 to -18 dB      S1 VH open water   -20 to -23 dB
+#      S1 VV wind-roughened   -12 to -15 dB  optical NIR [0-1]  0.08 to 0.12
+regionGrow(workspace, "output/jrc_seed.tif", "output/rs_band.tif", threshold=-15)
+
+# 4. Find tiles that mix water and land. Needs the 0/1 water map, not the image
+#    -> regions.shp
+region_split(workspace, "output/water_connect.tif", threshold=0.3, tile_size=5000, levels=4)
+
+# 5. Fit a water/land threshold in each tile  -> threshold.shp
+bimodalFit(workspace, "output/rs_band.tif", "output/regions.shp")
+
+# 6. Drop unreliable thresholds  -> threshold_filtered.shp
 filterOutliers(workspace, "output/threshold.shp", BC=0.555)
-interpFlood(workspace, "output/threshold_filtered.shp", "threshold", "output/S1_lee.tif", power=2.0)
-regionGrow(workspace, "data/jrc_seed.tif", "output/S1_lee.tif", threshold=-15)
-postProcess("output/water_connect.tif", "output/flood_clean.tif", minObject=100, minHoleSize=10000)
+
+# 7. Interpolate the thresholds and classify  -> flood.tif
+interpFlood(workspace, "output/threshold_filtered.shp", "threshold", "output/rs_band.tif", power=2.0)
+
+# 8. Morphological post-processing
+postProcess("output/flood.tif", "output/flood_clean.tif", minObject=100, minHoleSize=10000)
 ```
 
 ### Step 3 — Commission error filtering
 
 ```python
+import numpy as np, rasterio
 from fimsens.filter import (
-    generate_flood_objects, compute_object_attributes,
-    build_reference_layer, add_depression_attributes,
-    ObjectFilter
+    align_rasters, generate_flood_objects, compute_object_attributes,
+    build_reference_layer, add_depression_attributes, ObjectFilter,
 )
 
-fim_objs, meta, n = generate_flood_objects("output/flood_clean.tif", "output/fim_objects.tif")
-attrs = compute_object_attributes(fim_objs, meta, dem_path="data/dem.tif")
+# The DEM must be on the grid of the flood map. Use the returned path: it is the
+# original file if the grids already match.
+dem = align_rasters("data/dem.tif", "output/flood_clean.tif", "output/dem_aligned.tif")
 
+fim_objs, meta, n = generate_flood_objects("output/flood_clean.tif", "output/fim_objects.tif")
+attrs = compute_object_attributes(fim_objs, meta, dem_path=dem)
+attrs = add_depression_attributes(attrs, fim_objs, dem, pix_area_m2=100)   # 10 m pixels
+
+# Water levels of the large, confirmed objects serve as the reference
 filt = ObjectFilter(attrs)
 filt.rule0_remove_small(50).rule1_identify_large()
-
 filt.save_large_objects(fim_objs, "output/large_objects.tif", meta)
-ref_df = build_reference_layer("output/large_objects.tif", "data/dem.tif", "output/")
+ref_df = build_reference_layer("output/large_objects.tif", dem, "output/")
 
-attrs = add_depression_attributes(attrs, fim_objs, "data/dem.tif", pix_area_m2=100)
 filt2 = ObjectFilter(attrs)
 filt2.rule0_remove_small(50).rule1_identify_large().rule2_depression_water() \
      .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance()
 filt2.save_results("output/")
+
+# Keep the objects accepted as water and write the filtered map
+df = filt2.get_results()
+keep = df.loc[df["predict"].isin([1, 2, 5, 7]), "ID"]
+meta.update(dtype="uint8", nodata=255)
+with rasterio.open("output/flood_filtered.tif", "w", **meta) as dst:
+    dst.write(np.isin(fim_objs, keep).astype("uint8"), 1)
 ```
 
 ### Step 4 — Flood grow and depth estimation
@@ -142,8 +183,8 @@ filt2.save_results("output/")
 from fimsens.grow import generate_lwse_layers, idw2Flood1
 
 generate_lwse_layers(
-    input_image="output/flood_clean.tif",
-    dem_path="data/dem.tif",
+    input_image="output/flood_filtered.tif",
+    dem_path=dem,                           # from align_rasters above
     n_points=200,
     min_pixels=20,
     k_neighbors=5,
@@ -154,15 +195,17 @@ generate_lwse_layers(
 idw2Flood1(
     fcName="output/centroid_elev.shp",
     fieldName="LWSE_new",
-    demName="data/dem.tif",
-    floodSeedRaster="output/flood_clean.tif",
+    demName=dem,
+    floodSeedRaster="output/flood_filtered.tif",
     idw_temp="output/idw_temp.tif",
     outRaster="output/FloodDepth.tif",
     outClassRaster="output/FloodClass.tif",
     output_shapefile="output/reprojected.shp",
     alignedSeedRaster="output/aligned_seed.tif",
-    max_points=12,
+    max_points=12,                          # nearest points per pixel; None = all
     power=3.0,
+    tolerance=0.5,                          # m; see "Connected units" below
+    outUnitRaster="output/units.tif",       # optional, to inspect the units
 )
 ```
 
@@ -172,14 +215,22 @@ idw2Flood1(
 
 ### Download — `GEESearcher` and `GEEDownloader`
 
-#### `GEESearcher.search()`
+#### `GEESearcher.search_all()`
+
+```python
+search_all(aoi_input, start, end, max_cloud=30)
+```
+
+Searches Sentinel-1, Sentinel-2 and Landsat 8/9 together. Returns a dict with the
+scene lists `'s1'`, `'s2'` and `'landsat'`, plus `'ee_geometry'` and `'extent_gcs'`
+for the downloader. `search_sentinel1`, `search_sentinel2` and `search_landsat`
+search one sensor and take an `ee.Geometry`.
 
 | Parameter | Type | Default | Options / Guidance |
 |---|---|---|---|
 | `aoi_input` | multiple | — | Study area. See supported formats below. |
-| `start_date` | str | — | Start date in `'YYYY-MM-DD'` format. |
-| `end_date` | str | — | End date in `'YYYY-MM-DD'` format. |
-| `collection` | str | — | GEE collection ID. See table below. |
+| `start` | str | — | Start date in `'YYYY-MM-DD'` format. |
+| `end` | str | — | End date in `'YYYY-MM-DD'` format (not included). |
 | `max_cloud` | float | `30` | Maximum cloud cover percentage (0–100). Applies to S2 and Landsat only; ignored for S1. Lower values (≤10) are recommended for optical flood mapping. |
 
 **Supported `aoi_input` formats:**
@@ -195,22 +246,40 @@ idw2Flood1(
 
 All formats are internally converted to a bounding-box (`ee.Geometry.BBox`), so the actual GEE filter always uses the envelope of the input geometry regardless of format.
 
-**Supported collections:**
+**Collections searched:**
 
-| `collection` string | Sensor | Use case |
+| Collection | Sensor | Use case |
 |---|---|---|
-| `"COPERNICUS/S1_GRD"` | Sentinel-1 SAR | All-weather flood mapping; works through cloud cover |
-| `"COPERNICUS/S2_SR_HARMONIZED"` | Sentinel-2 optical | Cloud-free conditions; 10 m resolution |
-| `"LANDSAT/LC09/C02/T1_L2"` | Landsat 9 | 30 m resolution; longer archive |
+| `COPERNICUS/S1_GRD` | Sentinel-1 SAR (IW, VV + VH) | All-weather flood mapping; works through cloud cover |
+| `COPERNICUS/S2_SR_HARMONIZED` | Sentinel-2 optical | Cloud-free conditions; 10 m resolution |
+| `LANDSAT/LC08/C02/T1_L2`, `LANDSAT/LC09/C02/T1_L2` | Landsat 8 and 9 | 30 m resolution |
 
-#### `GEEDownloader` / `direct_download()`
+#### `GEEDownloader`
+
+```python
+GEEDownloader(workspace, extent_gcs, target_scale=10, tile_size=1000,
+              inner_threads=10, block_threshold=10000)
+```
 
 | Parameter | Type | Default | Guidance |
 |---|---|---|---|
-| `target_scale` | int | `10` | Output pixel resolution in metres. Use `10` for S1/S2. Use `30` for Landsat or when file size is a concern. |
+| `workspace` | str | — | Output folder. Created if absent. |
+| `extent_gcs` | str | — | `"xmin,ymin,xmax,ymax"` in WGS-84, from `search_all()["extent_gcs"]` or `parse_aoi`. |
+| `target_scale` | int | `10` | Output pixel size in metres. Use `10` for S1/S2, `30` for Landsat or when file size is a concern. |
 | `tile_size` | int | `1000` | Download tile side in pixels. Reduce to `512` if GEE times out over large or complex areas. |
-| `n_threads` | int | `10` | Concurrent download threads. Reduce to `4–6` on slow connections. |
-| `block_threshold` | int | `10000` | Pixel count above which a tile is split further. Lower values produce more, smaller sub-tiles. |
+| `inner_threads` | int | `10` | Concurrent download threads. Reduce to `4–6` on slow connections. |
+| `block_threshold` | int | `10000` | Images wider or taller than this many pixels are split into blocks. Join them with `merge_blocks`. |
+
+| Method | What it does |
+|---|---|
+| `fit_extent_to_images(records)` | Shrinks the extent to what the selected scenes cover, so JRC and DEM downloads do not exceed it. Call it before downloading. |
+| `download_images(records, scale_map=None)` | Downloads scenes from the search results, only where they cover the area of interest. `scale_map` sets the pixel size per sensor, e.g. `{"S1": 10, "Landsat": 30}`. Returns a list of ids. |
+| `download_jrc(scale=30)` | JRC permanent-water occurrence, 0–100 %. |
+| `download_dem(dem_name, ee_geometry=None)` | DEM; see below. |
+| `merge_blocks(workspace, id)` | A function, not a method: returns the single GeoTIFF for an id, joining its blocks if needed. |
+
+Files are named `Case<id>.tif`. For scenes the id contains the sensor, the date
+and the full scene ID.
 
 #### `GEEDownloader.download_dem()`
 
@@ -220,7 +289,8 @@ All formats are internally converted to a bounding-box (`ee.Geometry.BBox`), so 
 | `"NASADEM 30m"` | 30 m | Reprocessed SRTM; slightly improved accuracy. |
 | `"Copernicus GLO-30"` | 30 m | Best global accuracy; recommended where available. |
 | `"ALOS AW3D30 30m"` | 30 m | Good in vegetated or mountainous terrain. |
-| `"USGS 3DEP 1m"` | 1 m | USA only; highest resolution available. |
+| `"USGS 3DEP 10m"` | 10 m | USA only; complete coverage. Best choice for most US studies. |
+| `"USGS 3DEP 1m"` | 1 m | USA only; highest resolution, incomplete coverage, large files. |
 
 ---
 
@@ -229,7 +299,7 @@ All formats are internally converted to a bounding-box (`ee.Geometry.BBox`), so 
 #### `leeFilt` — SAR speckle filter
 
 ```python
-leeFilt(input_path, output_path, window_size=7, enl=4.9, enhanced=False, db_input=False)
+leeFilt(input_path, output_path, window_size=7, enl=4.9, enhanced=False, db_input=True)
 ```
 
 | Parameter | Default | Options / Guidance |
@@ -237,9 +307,29 @@ leeFilt(input_path, output_path, window_size=7, enl=4.9, enhanced=False, db_inpu
 | `window_size` | `7` | Must be an odd integer. Larger windows (`9`, `11`) smooth more speckle but reduce edge sharpness. `7` is the standard choice for Sentinel-1 IW GRD. |
 | `enl` | `4.9` | Equivalent Number of Looks. Use `4.9` for Sentinel-1 IW GRD (the GEE export default). Adjust if working with a multi-looked product: ENL = (mean/std)². |
 | `enhanced` | `False` | `False` = Standard Lee filter. `True` = Enhanced Lee filter, which preserves edges and point targets better at the cost of slightly higher noise in uniform areas. |
-| `db_input` | `False` | **`True` for GEE exports** — GEE downloads Sentinel-1 as dB (`units = "backscatter dB"`). `False` = linear power scale (e.g., manually converted data). The `leeFilt` source docstring says "False = linear (GEE export)" which is incorrect; GEE S1 data is in dB. Mismatching this flag will produce incorrect filtering results. |
+| `db_input` | `True` | `True` = input in dB, as `fimsens.download` delivers Sentinel-1. `False` = linear power (e.g. `COPERNICUS/S1_GRD_FLOAT`). The output has the same unit as the input. A wrong setting gives incorrect results. |
+
+#### `imagePrep` — Image and seed on one grid
+
+```python
+imagePrep(sarImages, jrcImg, workspace, threshold=20, image_type='SAR', nir_band_index=1)
+```
+
+Writes `rs_band.tif` (the band used for mapping, clipped to valid data) and
+`jrc_seed.tif` (0/1 permanent water on the same grid). `regionGrow` needs both.
+
+| Parameter | Default | Guidance |
+|---|---|---|
+| `sarImages` | — | List of image paths, SAR or optical. Several images are mosaicked. For SAR, band 1 is used (VV in downloaded Sentinel-1). |
+| `jrcImg` | — | JRC occurrence raster, 0–100 %. |
+| `threshold` | `20` | Pixels with occurrence above this percentage become seeds. Lower to `10` or `5` for narrow rivers. |
+| `image_type` | `'SAR'` | `'SAR'` or `'optical'`. |
+| `nir_band_index` | `1` | Band number of NIR, counted from 1; optical only. `4` in files from `fimsens.download`. |
 
 #### `region_split` — Adaptive tile splitting
+
+`water_image_path` must be a 0/1 water map, normally `water_connect.tif` from
+`regionGrow`. With a SAR or optical image no useful tiles are found.
 
 ```python
 region_split(workspace, water_image_path, threshold=0.3, tile_size=5000, levels=4)
@@ -247,20 +337,20 @@ region_split(workspace, water_image_path, threshold=0.3, tile_size=5000, levels=
 
 | Parameter | Default | Guidance |
 |---|---|---|
-| `threshold` | `0.3` | Mean value cutoff for selecting a tile as a candidate for bimodal fitting. A tile is selected if `threshold < mean < 1 - threshold`, i.e., it contains a mix of water and land. Increase to `0.4` if too many homogeneous (all-land) tiles are being selected. |
-| `tile_size` | `5000` | Initial tile side length in map units (metres for projected CRS). Larger values reduce total tile count but may include too much spatial variation for accurate threshold fitting. `2000–5000 m` is typical. |
-| `levels` | `4` | Maximum quadtree recursion depth. Each level halves the tile side. `4` allows tiles down to `tile_size / 2⁴ = ~300 m` at 10 m resolution. Increase to `5` for very heterogeneous scenes. |
+| `threshold` | `0.3` | Water fraction a tile needs for bimodal fitting: it is selected if `threshold < fraction < 1 - threshold`, i.e. it contains a mix of water and land. Other tiles are split further. Decrease to `0.2` if too few tiles are selected; increase to `0.4` to keep only evenly mixed tiles. |
+| `tile_size` | `5000` | Initial tile side length in metres (projected CRS). Larger values reduce total tile count but may include too much spatial variation for accurate threshold fitting. `2000–5000 m` is typical. |
+| `levels` | `4` | Number of tile sizes tried, each half the previous one. `4` with 5000 m tiles gives 5000, 2500, 1250 and 625 m. Increase to `5` for very heterogeneous scenes. |
 
 #### `bimodalFit` — Bimodal gamma threshold fitting
 
 ```python
-bimodalFit(workspace, sarImage, regions, gamma="18 31 1 2", image_type='SAR')
+bimodalFit(workspace, sarImage, regions, gamma=None, image_type='SAR')
 ```
 
 | Parameter | Default | Guidance |
 |---|---|---|
-| `gamma` | `'18 31 1 2'` | Initial bimodal gamma parameters: `'alpha1 alpha2 rate1 rate2'`. The EM algorithm refines these from the data, so they are starting estimates rather than exact values. See recommended presets below. |
-| `image_type` | `'SAR'` | `'SAR'` for SAR backscatter (linear or dB). `'optical'` for optical NIR 0–1 reflectance. The optical mode internally scales values ×100 before fitting and divides the threshold back by 100. |
+| `gamma` | `None` | Initial bimodal gamma parameters: `'alpha1 alpha2 rate1 rate2'`. `None` takes the preset for `image_type`. The EM algorithm refines these from the data, so they are starting estimates rather than exact values. See recommended presets below. |
+| `image_type` | `'SAR'` | `'SAR'` for SAR backscatter in dB. `'optical'` for optical NIR 0–1 reflectance. The optical mode internally scales values ×100 before fitting and divides the threshold back by 100. |
 
 **Recommended `gamma` presets:**
 
@@ -279,7 +369,7 @@ filterOutliers(workspace, threshold_points, BC=0.555)
 
 | Parameter | Default | Guidance |
 |---|---|---|
-| `BC` | `0.555` | Bimodality Coefficient threshold. Tiles with BC > this value have a clearly bimodal histogram and are treated as high-confidence fits, so a tighter outlier band is applied (±2σ vs ±1.5σ for low-BC tiles). BC > 0.555 indicates bimodality above chance. Raise to `0.6` in heterogeneous scenes to apply looser filtering to more tiles. |
+| `BC` | `0.555` | Bimodality Coefficient threshold. Tiles with BC > this value have a clearly bimodal histogram and are kept if their threshold is within ±2σ of the mean; the others only within ±1.5σ. Raise to `0.6` to apply the stricter ±1.5σ to more tiles; lower to `0.5` if good tiles are being removed. |
 
 #### `interpFlood` — IDW threshold interpolation and flood classification
 
@@ -300,7 +390,7 @@ regionGrow(workspace, seed_image_path, grow_image_path, threshold)
 
 | Parameter | Default | Guidance |
 |---|---|---|
-| `seed_image_path` | — | Binary raster of permanent/historical water (e.g., JRC Global Surface Water). Pixels > 0 are used as seeds. |
+| `seed_image_path` | — | Permanent-water raster on the same grid as the image: `jrc_seed.tif` from `imagePrep`. Pixels > 0 are used as seeds. |
 | `threshold` | **none — required** | Growth threshold: a pixel is added to the flood region if its value is below this and it is 8-connected to a water pixel. Deliberately has no default, because the correct value depends on sensor and polarisation and a wrong one fails silently — `-15` on optical NIR data (range 0–1) is always true and would classify the whole scene as flood. See recommended values below. |
 
 **Recommended `threshold` values:**
@@ -318,6 +408,9 @@ If the region grow produces too little water, increase the threshold (less negat
 ```python
 postProcess(inImg, outImg, minObject=100, minHoleSize=10000)
 ```
+
+Pixels outside the image (no-data, 255 in `flood.tif`) are not counted as water;
+they are 0 in the output.
 
 | Parameter | Default | Guidance |
 |---|---|---|
@@ -392,13 +485,14 @@ filt.rule3_filter_by_delta_lwse(reference_df, threshold_high=None, threshold_low
 **Rule 4 — Distance from confirmed flood**
 
 ```python
-filt.rule4_filter_by_distance(distance_threshold='auto', n_init=50)
+filt.rule4_filter_by_distance(distance_threshold='auto', n_init=50, reference_df=None)
 ```
 
 | Parameter | Default | Guidance |
 |---|---|---|
 | `distance_threshold` | `'auto'` | Objects farther than this pixel distance from the nearest confirmed (predict=1) object are classified as false positives (predict=6). `'auto'` uses KMeans to find the gap between near and far clusters in log-distance space. Set a fixed value (e.g., `1300`) to override, for instance when the auto-threshold produces poor splits. |
 | `n_init` | `50` | KMeans restarts for the auto-threshold estimation (same rationale as Rule 1). |
+| `reference_df` | `None` | Table from `build_reference_layer`. If given, distance is measured to the boundary segments of the large objects instead of their centroids; better for large, irregular water bodies. |
 
 **Predict value legend:**
 
@@ -419,27 +513,48 @@ filt.rule4_filter_by_distance(distance_threshold='auto', n_init=50)
 #### `generate_lwse_layers` — Local Water Surface Elevation estimation
 
 ```python
-generate_lwse_layers(input_image, dem_path, n_points, min_pixels, k_neighbors,
-                     output_boundary_path, output_centroid_path)
+generate_lwse_layers(input_image, dem_path, output_boundary_path, output_centroid_path,
+                     n_points=200, min_pixels=20, k_neighbors=5)
 ```
 
 | Parameter | Default | Guidance |
 |---|---|---|
 | `n_points` | `200` | Boundary pixels per LWSE segment. Each segment's pixels are pooled to estimate one LWSE value via KDE. Smaller values (`100`) give finer spatial resolution but noisier estimates. Larger values (`500`) produce smoother estimates for large flood objects. `200` is a good default for 10 m imagery. |
-| `min_pixels` | `20` | Skip flood objects whose boundary contour has fewer than this many pixels. These are too small for reliable LWSE estimation. |
+| `min_pixels` | `20` | Skip flood objects with fewer than this many pixels, in total or along the boundary. These are too small for reliable LWSE estimation; they stay in the flood map. |
 | `k_neighbors` | `5` | Nearest-neighbour count for the IDW outlier replacement step. A segment whose LWSE is a statistical outlier (>3σ above or <2σ below the local mean) is replaced with the IDW estimate from its `k_neighbors` nearest segments. Increase to `10` in sparse point fields. |
 
 #### `idw2Flood1` — IDW depth mapping with region grow
 
 ```python
-idw2Flood1(fcName, fieldName, demName, floodSeedRaster, idw_temp, outRaster,
-           outClassRaster, output_shapefile, alignedSeedRaster, max_points=12, power=3.0)
+idw2Flood1(fcName, demName, floodSeedRaster, idw_temp, outRaster, outClassRaster,
+           output_shapefile, alignedSeedRaster,
+           fieldName='LWSE_new', max_points=12, power=3.0, flood_class=1,
+           by_unit=True, tolerance=0.5, k_neighbors=5, outUnitRaster=None)
 ```
+
+**Connected units.** Since 1.0.0 the water surface is interpolated separately in
+each hydraulically connected unit instead of once from all points:
+
+1. Every pixel is assigned to the flood object whose water would reach it over the lowest pass.
+2. Neighbouring objects are merged into one unit where the pass between them is no higher than both local water levels plus `tolerance`.
+3. Outside the main unit, the level of an object in a closed depression is limited to that depression's spill elevation.
+4. Outlier replacement and IDW use only the points of the same unit. Terrain without seeds takes the level of the water that reaches it.
+
+A pond on high ground therefore stays in the result as water, but no longer
+floods the slopes between itself and the valley. Open `outUnitRaster` in a GIS to
+check the partition: 0 is the main unit.
+
+The centroid shapefile must come from `generate_lwse_layers` 1.0.0 or later, and
+`floodSeedRaster` must be the map it was made from.
 
 | Parameter | Default | Guidance |
 |---|---|---|
-| `fieldName` | — | Field in the LWSE centroid shapefile to interpolate. Use `'LWSE_new'` (the outlier-filtered column from `generate_lwse_layers`). Use `'LWSE'` to compare against the unfiltered estimate. |
-| `max_points` | `12` | Maximum number of LWSE points used in the IDW neighbourhood. Increasing this makes the surface smoother but slower. `8–15` is the practical range. |
+| `fieldName` | `'LWSE_new'` | Field in the LWSE centroid shapefile to interpolate. `'LWSE_new'`: outliers replaced (with `by_unit=True`, using points of the same unit only). `'LWSE'`: the unfiltered estimate. |
+| `max_points` | `12` | Nearest LWSE points used at each pixel (with `by_unit=True`, of the same unit only). Increase for a smoother surface, decrease to keep it more local. `None` or `0` uses all points, as every version before 1.0.0 did. |
+| `by_unit` | `True` | Interpolate within connected units. `False` makes one surface across all water bodies; add `max_points=None` to reproduce versions before 1.0.0. |
+| `tolerance` | `0.5` | Metres by which the ground between two water bodies may exceed the lower of their levels and still count as connected. Bridges roads and levees with culverts or bridges. At `0`, embankments in the DEM split floodplains into many units. |
+| `k_neighbors` | `5` | Neighbours for outlier replacement within a unit. |
+| `outUnitRaster` | `None` | Optional path for the raster of unit numbers. |
 | `power` | `3.0` | IDW distance-decay exponent for the LWSE surface. Higher values (`4–5`) create a more localised surface that follows each point closely; useful in topographically complex terrain. Lower values (`2`) produce a smoother, more regionally influenced surface. `3.0` balances local fidelity with spatial continuity. |
 | `flood_class` | `1` | Pixel value in `floodSeedRaster` that marks confirmed flood pixels. Change only if your seed raster uses a different convention. |
 
@@ -455,10 +570,12 @@ idw2Flood1(fcName, fieldName, demName, floodSeedRaster, idw_temp, outRaster,
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](../LICENSE) for details.
 
 ## Citation
 
 If you use FIMsens in your research, please cite:
 
-> Tian, D. (2024). FIMsens: A Python package for flood inundation mapping from SAR and optical imagery. GitHub. https://github.com/tian-dandan/fimsens
+> Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
+> depth mapping* (Version 1.0.0) [Computer software].
+> https://github.com/tian-dandan/fimsens

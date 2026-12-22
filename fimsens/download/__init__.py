@@ -25,7 +25,7 @@ from .._deps import helpful_import
 with helpful_import("download"):
     from .gee_utils import get_utm_zone_and_crs, parse_aoi, format_timestamp, suppress_stderr
     from .gee_search import GEESearcher, DEM_CATALOG as SEARCH_DEM_CATALOG
-    from .gee_download import GEEDownloader, DEM_CATALOG, direct_download
+    from .gee_download import GEEDownloader, DEM_CATALOG, direct_download, merge_blocks
 
 __all__ = [
     "GEESearcher",
@@ -33,6 +33,7 @@ __all__ = [
     "DEM_CATALOG",
     "SEARCH_DEM_CATALOG",
     "direct_download",
+    "merge_blocks",
     "get_utm_zone_and_crs",
     "parse_aoi",
     "format_timestamp",

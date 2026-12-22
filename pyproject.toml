@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fimsens"
-version = "0.2.0"
+version = "1.0.0"
 description = "Flood Inundation Mapping toolset: SAR/optical download, raw FIM, commission-error filter, and flood grow/depth estimation."
 readme = "README.md"
 license = { text = "MIT" }
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["flood", "SAR", "remote sensing", "inundation", "hydrology", "GIS"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -40,6 +40,7 @@ dependencies = [
     "opencv-python-headless>=4.7",
     "tqdm>=4.64",
     "pyproj>=3.4",
+    "numba>=0.57",
 ]
 
 [project.optional-dependencies]
@@ -55,7 +56,8 @@ gee = [
 viz = [
     "matplotlib>=3.6",
 ]
-# Numba JIT backend for regionGrow (much faster on large images)
+# Kept so that `pip install fimsens[numba]` still works. Numba is a core
+# dependency since 1.0.0 (fimsens.grow needs it).
 numba = [
     "numba>=0.57",
 ]
