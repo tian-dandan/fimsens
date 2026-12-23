@@ -47,7 +47,7 @@ command that installs it.
 For testing a specific version without a working copy:
 
 ```bash
-pip install git+https://github.com/tian-dandan/fimsens@v1.1.0
+pip install git+https://github.com/tian-dandan/fimsens@v1.2.0
 ```
 
 The conda environment is still required first — this replaces only the last step
@@ -485,7 +485,7 @@ Classes 5, 6 and 7 are left out of both, but stay in `flood_classes.tif`.
 
 | Parameter | Default | Guidance |
 |---|---|---|
-| `flood_path` | — | Flood map, 1 = water, in a projection in metres. For radar, use the map after `postProcess`: speckle breaks up the boundaries and lowers the water levels. |
+| `flood_path` | — | Flood map, 1 = water, in a projection in metres. The map before or after `postProcess` works; small objects are judged by the rules. |
 | `dem_path` | — | Elevation in metres. It is put on the grid of the flood map. |
 | `rivers_path` | `None` | River lines in any vector format, reaching at least `river_margin` beyond the study area, for example NHDPlus HR (USA) or SWORD (global). `None` skips rule 5. |
 | `directed` | `True` | `True` if the lines are drawn downstream (NHD). `False` for SWORD: all lines that connect then form one river system. |
@@ -703,5 +703,5 @@ MIT License — see [LICENSE](../LICENSE) for details.
 If you use FIMsens in your research, please cite:
 
 > Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
-> depth mapping* (Version 1.1.0) [Computer software].
+> depth mapping* (Version 1.2.0) [Computer software].
 > https://github.com/tian-dandan/fimsens

@@ -8,6 +8,21 @@ Check this file before upgrading a production environment to a new tag.
 
 ## [Unreleased]
 
+### Planned
+- Programmatic scene-selection strategy for batch processing (nearest to flood
+  peak, highest coverage, lowest cloud) — currently selection is only available
+  through the interactive widget, which blocks unattended batch runs.
+- QA / processing-metadata output alongside each result.
+- Module renaming to match the method names (`raw` → SLAT,
+  `filter` → FOR-Filter, `grow` → RS-FloodXDepth, `download` → discovery),
+  with backwards-compatible aliases.
+- Small test chip under `examples/data/` so the pipeline can be run without a
+  Google Earth Engine account.
+
+---
+
+## [1.2.0] — 2026-12-23
+
 ### Added
 - **`fimsens.filter.filter_flood_map`**: new rules for Stage 3, in one call. A water body
   is kept if the river flood can explain it: by its size, by the storage of the
@@ -26,16 +41,8 @@ Check this file before upgrading a production environment to a new tag.
   peak of the boundary elevations plus one standard deviation. Before, they used the
   most frequent elevation. The objects removed by their Rules 2 and 3 change.
 
-### Planned
-- Programmatic scene-selection strategy for batch processing (nearest to flood
-  peak, highest coverage, lowest cloud) — currently selection is only available
-  through the interactive widget, which blocks unattended batch runs.
-- QA / processing-metadata output alongside each result.
-- Module renaming to match the method names (`raw` → SLAT,
-  `filter` → FOR-Filter, `grow` → RS-FloodXDepth, `download` → discovery),
-  with backwards-compatible aliases.
-- Small test chip under `examples/data/` so the pipeline can be run without a
-  Google Earth Engine account.
+### Documentation
+- The example notebook uses the new Stage 3.
 
 ---
 

@@ -124,7 +124,7 @@ command that installs it.
 For testing a specific version without a working copy:
 
 ```bash
-pip install git+https://github.com/tian-dandan/fimsens@v1.1.0
+pip install git+https://github.com/tian-dandan/fimsens@v1.2.0
 ```
 
 The conda environment is still required first — this replaces only the last step
@@ -278,6 +278,7 @@ with rasterio.open("output/FloodClass.tif") as flood, rasterio.open("output/wate
 
 | Version | In short |
 |---|---|
+| **1.2.0** | New filter rules: a detected water body is kept if the river flood can explain it |
 | **1.1.0** | A second, simpler way to map water: one automatic threshold for the whole image |
 | **1.0.2** | Current US elevation data (USGS 3DEP 10 m) |
 | **1.0.1** | More robust water-level estimation |
@@ -297,7 +298,7 @@ If you use FIMsens in your research, please cite it. GitHub renders a
 "Cite this repository" button from `CITATION.cff`, which also produces BibTeX.
 
 > Tian, D. (2026). *FIMsens: a modular multi-sensor toolset for flood extent and
-> depth mapping* (Version 1.1.0) [Computer software].
+> depth mapping* (Version 1.2.0) [Computer software].
 > https://github.com/tian-dandan/fimsens
 
 <!-- Replace with the archived release once a Zenodo DOI exists, and with the
