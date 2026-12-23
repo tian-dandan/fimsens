@@ -217,6 +217,12 @@ afterwards.
 | `n_clusters` | `2` | Number of KMeans clusters in log-area space. Keep at `2` (small vs large). |
 | `n_init` | `50` | KMeans restarts. Reduce to `10` for faster processing on large datasets; the quality difference is minimal. |
 
+**Water levels in Stage 3** (`compute_object_attributes`, `build_reference_layer`)
+
+| Parameter | Default | When to change |
+|---|---|---|
+| `n_std` | `1.0` | LWSE is the highest significant peak of the boundary elevations plus this many standard deviations of the elevations of that peak, as in Stage 4. `0` uses the peak alone. Use the same value in both functions. |
+
 **Rule 3 — LWSE consistency**
 
 | Parameter | Default | When to change |

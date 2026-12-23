@@ -11,7 +11,7 @@ Pipeline
 --------
 1. extract_boundary_segments  – ordered boundary pixels, split into ~200-px segments
 2. sample_dem_at_boundary     – look up DEM elevation at each boundary pixel
-3. compute_segment_attributes – LWSE (KDE peak) + elevation stats per segment
+3. compute_segment_attributes – LWSE (highest KDE peak + std) + elevation stats per segment
 4. compute_reference_delta_lwse – delta_LWSE = LWSE − local_mean(k-NN LWSE)
 5. build_reference_layer      – convenience wrapper that runs the full pipeline
                                 and saves CSV + SHP
@@ -29,9 +29,10 @@ import numpy as np
 import pandas as pd
 import rasterio
 import geopandas as gpd
-from scipy.stats import gaussian_kde
 from scipy.spatial.distance import cdist
 from shapely.geometry import Point
+
+from .utils import water_level
 
 
 # ---------------------------------------------------------------------------
@@ -173,22 +174,10 @@ def sample_dem_at_boundary(
 # Step 3 – Compute per-segment LWSE and elevation statistics
 # ---------------------------------------------------------------------------
 
-def _kde_peak(values: np.ndarray) -> float:
-    """Return the KDE density peak of an array (= estimated water surface elevation)."""
-    valid = values[~np.isnan(values)]
-    if len(valid) < 5:
-        return float(np.nanmean(values))
-    try:
-        kde = gaussian_kde(valid)
-        xs = np.linspace(valid.min(), valid.max(), 500)
-        return float(xs[np.argmax(kde(xs))])
-    except Exception:
-        return float(np.nanmean(valid))
-
-
 def compute_segment_attributes(
     segments_df: pd.DataFrame,
     lwse_method: str = "kde",
+    n_std: float = 1.0,
 ) -> pd.DataFrame:
     """
     Aggregate boundary pixels into one row per (object_id, segment_id).
@@ -198,8 +187,11 @@ def compute_segment_attributes(
     segments_df : DataFrame
         Output of :func:`sample_dem_at_boundary` (needs Elev, col, row, x, y).
     lwse_method : str
-        ``'kde'`` (default) – KDE density peak of boundary elevations.
+        ``'kde'`` (default) – highest significant KDE peak of the boundary
+        elevations plus ``n_std`` standard deviations.
         ``'mean'``           – simple mean.
+    n_std : float
+        Standard deviations to add to the peak (default 1). 0 uses the peak alone.
 
     Returns
     -------
@@ -211,7 +203,7 @@ def compute_segment_attributes(
     for (obj_id, seg_id), grp in segments_df.groupby(["object_id", "segment_id"]):
         elevs = grp["Elev"].values
 
-        lwse = _kde_peak(elevs) if lwse_method == "kde" else float(np.nanmean(elevs))
+        lwse = water_level(elevs, n_std) if lwse_method == "kde" else float(np.nanmean(elevs))
 
         records.append(
             {
@@ -285,6 +277,7 @@ def build_reference_layer(
     min_pixels: int = 20,
     k_neighbors: int = 5,
     lwse_method: str = "kde",
+    n_std: float = 1.0,
 ) -> pd.DataFrame:
     """
     End-to-end pipeline: large-object raster + DEM → reference CSV + SHP.
@@ -305,6 +298,9 @@ def build_reference_layer(
         Neighbours for local LWSE estimation.
     lwse_method : str
         ``'kde'`` or ``'mean'``.
+    n_std : float
+        With ``'kde'``: standard deviations added to the highest peak (default 1).
+        Use the same value as in ``compute_object_attributes``.
 
     Returns
     -------
@@ -329,7 +325,7 @@ def build_reference_layer(
     segs_df = sample_dem_at_boundary(segs_df, dem_path, transform)
 
     print("  Computing segment attributes (LWSE)...")
-    cent_df = compute_segment_attributes(segs_df, lwse_method=lwse_method)
+    cent_df = compute_segment_attributes(segs_df, lwse_method=lwse_method, n_std=n_std)
 
     cent_df = compute_reference_delta_lwse(cent_df, k_neighbors=k_neighbors)
 

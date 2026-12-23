@@ -173,14 +173,15 @@ def sample_dem_at_boundary(
 # Step 4 – Compute LWSE per segment using KDE
 # ---------------------------------------------------------------------------
 
-def _compute_lwse(values: np.ndarray, add_std: bool) -> float:
+def _compute_lwse(values: np.ndarray, add_std: float) -> float:
     """
     Elevation of the highest significant KDE peak (Scott's rule). A peak is
     significant if its prominence is at least 10 % of the density maximum.
 
-    ``add_std`` adds the standard deviation of the elevations belonging to that
-    peak: those above the density minimum that separates it from the next lower
-    significant peak, or all of them if there is only one peak.
+    ``add_std`` is the number of standard deviations to add (True = 1, False = 0).
+    They are taken from the elevations belonging to that peak: those above the
+    density minimum that separates it from the next lower significant peak, or
+    all of them if there is only one peak.
     """
     z = values[~np.isnan(values)]
     if len(z) == 0:
@@ -200,7 +201,7 @@ def _compute_lwse(values: np.ndarray, add_std: bool) -> float:
         if len(peaks) > 1:
             valley = peaks[-2] + np.argmin(density[peaks[-2]:peaks[-1]])
             z = z[z > grid[valley]]
-        level += z.std()
+        level += add_std * z.std()
     return float(level)
 
 

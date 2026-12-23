@@ -23,7 +23,6 @@ import numpy as np
 import pandas as pd
 import rasterio
 from rasterio.transform import Affine
-from scipy.stats import gaussian_kde
 from skimage.measure import regionprops_table
 
 
@@ -166,16 +165,20 @@ def align_rasters(
 # Object attribute computation
 # ---------------------------------------------------------------------------
 
-def _kde_peak(values: np.ndarray) -> float:
-    valid = values[~np.isnan(values)]
-    if len(valid) < 5:
-        return float(np.nanmean(valid)) if len(valid) > 0 else np.nan
-    try:
-        kde = gaussian_kde(valid)
-        xs = np.linspace(valid.min(), valid.max(), 500)
-        return float(xs[np.argmax(kde(xs))])
-    except Exception:
-        return float(np.nanmean(valid))
+def water_level(values: np.ndarray, n_std: float = 1.0, max_values: int = 4000) -> float:
+    """
+    Water level from boundary elevations: the highest significant KDE peak plus
+    ``n_std`` standard deviations of the elevations of that peak. Stage 4 takes its
+    levels in the same way. ``n_std=0`` gives the peak alone.
+
+    Very long boundaries are thinned to at most ``max_values`` elevations.
+    """
+    from ..grow.flood_lwse import _compute_lwse
+
+    values = np.asarray(values, dtype=float)
+    if len(values) > max_values:
+        values = values[:: len(values) // max_values + 1]
+    return _compute_lwse(values, n_std)
 
 
 def compute_object_attributes(
@@ -184,6 +187,7 @@ def compute_object_attributes(
     dem_path: Optional[str] = None,
     lwse_method: str = "kde",
     pixel_area_km2: Optional[float] = None,
+    n_std: float = 1.0,
 ) -> pd.DataFrame:
     """
     Compute per-object morphometric attributes.
@@ -200,6 +204,10 @@ def compute_object_attributes(
         ``'kde'`` or ``'mean'`` for LWSE estimation.
     pixel_area_km2 : float, optional
         Area of one pixel in km². If None, computed from the raster transform.
+    n_std : float
+        With ``'kde'``, LWSE is the highest significant peak of the boundary
+        elevations plus this many standard deviations (default 1). 0 uses the
+        peak alone.
 
     Returns
     -------
@@ -267,7 +275,7 @@ def compute_object_attributes(
             elev_min_list.append(float(np.nanmin(elevs)))
             elev_max_list.append(float(np.nanmax(elevs)))
             lwse_list.append(
-                _kde_peak(elevs) if lwse_method == "kde" else float(np.nanmean(elevs))
+                water_level(elevs, n_std) if lwse_method == "kde" else float(np.nanmean(elevs))
             )
 
         df["elev_mean"] = elev_mean_list

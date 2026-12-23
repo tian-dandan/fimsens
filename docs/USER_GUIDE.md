@@ -507,6 +507,12 @@ filt.rule2_depression_water()
 
 No tunable parameters. Classifies objects as depression water (predict=2) if they occupy a DEM pit (`has_pit=1`) and their estimated water volume fits within the depression volume (`depth_vol < depre_vol`). Requires `add_depression_attributes()` to have been run first.
 
+**Water levels in Stage 3** (`compute_object_attributes`, `build_reference_layer`)
+
+| Parameter | Default | Guidance |
+|---|---|---|
+| `n_std` | `1.0` | LWSE is the highest significant peak of the boundary elevations plus this many standard deviations of the elevations of that peak, as in Stage 4. `0` uses the peak alone. Use the same value in both functions. |
+
 **Rule 3 — LWSE consistency filter**
 
 ```python

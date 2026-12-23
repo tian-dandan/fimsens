@@ -8,6 +8,15 @@ Check this file before upgrading a production environment to a new tag.
 
 ## [Unreleased]
 
+### Added
+- `n_std` in `compute_object_attributes` and `build_reference_layer` (Stage 3): how
+  many standard deviations are added to the water level (default 1, 0 = none).
+
+### Changed
+- Stage 3 now takes water levels as Stage 4 does: the highest significant peak of the
+  boundary elevations plus one standard deviation. Before, it used the most frequent
+  elevation. Water levels and the objects removed by Rules 2 and 3 change.
+
 ### Planned
 - Programmatic scene-selection strategy for batch processing (nearest to flood
   peak, highest coverage, lowest cloud) — currently selection is only available
