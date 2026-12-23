@@ -1,7 +1,8 @@
 """
 object_filter.py
 ----------------
-Rule-based commission-error filter for flood objects.
+Rule-based commission-error filter for flood objects: the rules used up to version
+1.1.0. The current rules are in ``flood_rules`` (:func:`fimsens.filter.filter_flood_map`).
 
 The ``ObjectFilter`` class applies sequential rules to a parameter DataFrame,
 filling a ``predict`` column.  Rules are designed to be applied in order;

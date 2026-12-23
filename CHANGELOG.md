@@ -9,13 +9,22 @@ Check this file before upgrading a production environment to a new tag.
 ## [Unreleased]
 
 ### Added
+- **`fimsens.filter.filter_flood_map`**: new rules for Stage 3, in one call. A water body
+  is kept if the river flood can explain it: by its size, by the storage of the
+  depression it lies in, by how far the flood would have to rise to reach it, and by the
+  river system it drains to. There is no distance limit and no fixed water-level limit.
+  Depression water is kept apart from the flood and does not enter Stage 4.
+- The same rules for arrays: `label_objects`, `read_dem`, `load_rivers`,
+  `classify_objects`, `class_map`, `flood_map`, `water_map`.
 - `n_std` in `compute_object_attributes` and `build_reference_layer` (Stage 3): how
   many standard deviations are added to the water level (default 1, 0 = none).
 
 ### Changed
-- Stage 3 now takes water levels as Stage 4 does: the highest significant peak of the
-  boundary elevations plus one standard deviation. Before, it used the most frequent
-  elevation. Water levels and the objects removed by Rules 2 and 3 change.
+- The guides now use `filter_flood_map` for Stage 3. The earlier rules (`ObjectFilter`)
+  remain available.
+- The earlier rules now take water levels as Stage 4 does: the highest significant
+  peak of the boundary elevations plus one standard deviation. Before, they used the
+  most frequent elevation. The objects removed by their Rules 2 and 3 change.
 
 ### Planned
 - Programmatic scene-selection strategy for batch processing (nearest to flood

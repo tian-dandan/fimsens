@@ -187,7 +187,34 @@ If the function reports that there is no valley, use the local thresholds.
 
 ## Stage 3 — Commission Error Filter
 
-### 3.1 Object generation
+### 3.1 `filter_flood_map`
+
+Start with the defaults and look at `flood_classes.tif`: it names the rule that
+decided each water body. The rules are listed in the user guide.
+
+| Parameter | Default | When to change |
+|---|---|---|
+| `min_boundary` | `30` | Raise to `45`–`60` if the water levels of small objects look random; lower to `15`–`20` for very narrow or small floods. |
+| `k_sigma` | `3.0` | Lower to `2` if water on high ground is still kept (class 2); raise to `4` if real flood is removed (class 6). |
+| `n_std` | `1.0` | Set to `0` to use the peak alone: lower water levels, and more flood passes for depression water. |
+| `level_cut` | `2.0` | Lower to `1.5` if parts of the river channel still pull the flood level down; raise to `3` where the flood surface does not fall evenly, such as above a dam. |
+| `rivers_path` | `None` | Supply river lines where more than one river runs through the scene. Without them, water on another river is kept if the flood could reach it. |
+| `directed` | `True` | `False` for SWORD and other lines that are not drawn downstream. |
+| `river_margin` | `10000` | Lower to `5000` if separate rivers are joined too early downstream; raise if the lines of one river meet farther away. The river file must reach this far. |
+| `smooth` | `False` | `True` for a noisy map that has not been through `postProcess`. |
+
+| What you see | Try |
+|---|---|
+| "No object … is left to start from" | Check the flood map; lower `min_boundary` |
+| "Fewer than 3 water levels" | The largest water bodies are too small for this method; map a larger area |
+| Real flood in class 6 on one stretch of the river | Look at the flood level there; raise `k_sigma` |
+| Real flood in class 5 | `directed=False`, or a larger `river_margin` |
+
+### 3.2 Earlier rules
+
+Used up to version 1.1.0 (`ObjectFilter`) and still available.
+
+#### Object generation
 
 | Parameter | Default | When to change |
 |---|---|---|
@@ -195,14 +222,14 @@ If the function reports that there is no valley, use the local thresholds.
 | `min_back` | `100` | Fill interior holes ≤ this many pixels before labeling. Increase to `500` if objects have large internal gaps from SAR layover or shadow. |
 | `connectivity` | `2` | `1` = 4-connected (cardinal only); `2` = 8-connected (includes diagonals). Keep `2` for flood mapping. |
 
-### DEM grid
+#### DEM grid
 
 The DEM must have the same grid as the flood map, otherwise
 `add_depression_attributes` stops with an error. Use
 `dem_path = align_rasters(dem, flood_map, output)` first, and the path it returns
 afterwards.
 
-### 3.4 Filter rules
+#### Filter rules
 
 **Rule 0 — Remove small objects**
 
@@ -217,7 +244,7 @@ afterwards.
 | `n_clusters` | `2` | Number of KMeans clusters in log-area space. Keep at `2` (small vs large). |
 | `n_init` | `50` | KMeans restarts. Reduce to `10` for faster processing on large datasets; the quality difference is minimal. |
 
-**Water levels in Stage 3** (`compute_object_attributes`, `build_reference_layer`)
+**Water levels** (`compute_object_attributes`, `build_reference_layer`)
 
 | Parameter | Default | When to change |
 |---|---|---|

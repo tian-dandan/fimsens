@@ -68,15 +68,15 @@ surfaces. The output is the directly observable portion of the flood — startin
 evidence, not an answer. A simpler alternative, `valleyThreshold`, takes one
 automatic threshold for the whole image from its histogram.
 
-**3 · Assessment** (`fimsens.filter`) — The **FOR-Filter** asks whether each
-detected flood *object* makes physical sense, judging whole objects rather than
-isolated pixels, on three principles. *Scale*: real floods form spatially
-coherent objects, so scattered fragments are more likely noise. *Storage*: an
-isolated water body is still plausible inside a closed topographic depression
-where water can collect. *Connectivity*: floodwater connected to a river should
-hold a reasonable water-level relationship with that river and the terrain. In
-the reference case the false-positive fraction fell from ~29 % to under 1 %,
-while most true flood area was retained.
+**3 · Assessment** (`fimsens.filter`) — The **FOR-Filter** asks of each detected
+water body: *can the river flood explain it?* It judges whole objects rather than
+isolated pixels, on four principles. *Level*: along a river the flood surface is
+smooth and falls gently downstream. *Connectivity*: the water must be able to get
+there, over the lowest pass on the way and within the same river system. *Storage*:
+an isolated water body is still plausible where a closed depression can hold it.
+*Scale*: large objects are the most reliable, and small ones need stronger support.
+Every object gets a class that names the rule that decided it, so nothing disappears
+without a reason.
 
 **4 · Reconstruction and depth** (`fimsens.grow`) — **RS-FloodXDepth** combines
 the surviving flood objects with a DEM. For each object it estimates a local
@@ -209,37 +209,21 @@ postProcess("output/flood.tif", "output/flood_clean.tif", minObject=100, minHole
 ### Commission error filtering
 
 ```python
-import numpy as np, rasterio
-from fimsens.filter import (
-    align_rasters, generate_flood_objects, compute_object_attributes,
-    build_reference_layer, add_depression_attributes, ObjectFilter,
-)
+from fimsens.filter import align_rasters, filter_flood_map
 
-# The DEM must be on the grid of the flood map. Use the returned path: it is the
-# original file if the grids already match.
+# Stage 4 needs the DEM on the grid of the flood map. Use the returned path: it is
+# the original file if the grids already match.
 dem = align_rasters("data/dem.tif", "output/flood_clean.tif", "output/dem_aligned.tif")
 
-fim_objs, meta, n = generate_flood_objects("output/flood_clean.tif", "output/fim_objects.tif")
-attrs = compute_object_attributes(fim_objs, meta, dem_path=dem)
-attrs = add_depression_attributes(attrs, fim_objs, dem, pix_area_m2=100)   # 10 m pixels
-
-# Water levels of the large, confirmed objects serve as the reference
-filt = ObjectFilter(attrs)
-filt.rule0_remove_small(50).rule1_identify_large()
-filt.save_large_objects(fim_objs, "output/large_objects.tif", meta)
-ref_df = build_reference_layer("output/large_objects.tif", dem, "output/")
-
-filt2 = ObjectFilter(attrs)
-filt2.rule0_remove_small(50).rule1_identify_large().rule2_depression_water() \
-     .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance(reference_df=ref_df)
-filt2.save_results("output/")
-
-# Keep the objects accepted as water and write the filtered map
-df = filt2.get_results()
-keep = df.loc[df["predict"].isin([1, 2, 5, 7]), "ID"]
-meta.update(dtype="uint8", nodata=255)
-with rasterio.open("output/flood_filtered.tif", "w", **meta) as dst:
-    dst.write(np.isin(fim_objs, keep).astype("uint8"), 1)
+table, info = filter_flood_map(
+    "output/flood_clean.tif", dem, "output/",
+    rivers_path=None,      # river lines, e.g. NHDPlus HR; without them rule 5 is skipped
+    directed=True,         # False if the lines are not drawn downstream (SWORD)
+)
+# -> flood_filtered.tif  the flood, input for Stage 4
+#    water_filtered.tif  the flood and the water held in depressions
+#    flood_classes.tif   the class of every water body
+#    flood_objects.csv   attributes and class of every water body
 ```
 
 ### Flood grow and depth estimation
@@ -272,6 +256,16 @@ idw2Flood1(
     tolerance=0.5,                          # m; how readily water bodies count as connected
     outUnitRaster="output/units.tif",       # optional, to inspect the units
 )
+```
+
+Stage 4 starts from the flood only. To show the depression water in the final extent
+as well, add it back:
+
+```python
+import rasterio
+
+with rasterio.open("output/FloodClass.tif") as flood, rasterio.open("output/water_filtered.tif") as water:
+    extent = (flood.read(1) > 0) | (water.read(1) == 1)
 ```
 
 ## Documentation

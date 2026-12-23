@@ -1,7 +1,9 @@
 """
 fimsens.filter — Commission error filter for flood inundation maps.
 
-Pipeline:
+``filter_flood_map`` runs the whole filter on a flood map (module ``flood_rules``).
+
+The rules used up to version 1.1.0 are still available as separate steps:
     1. object_generation  : binary FIM → labeled flood objects
     2. reference_builder  : large confirmed objects → local LWSE reference layer
     3. depression         : depression fill, pit detection, depth metrics
@@ -52,6 +54,17 @@ with helpful_import("filter"):
         add_depression_attributes,
     )
     from .object_filter import ObjectFilter
+    from .flood_rules import (
+        CLASS_NAMES,
+        filter_flood_map,
+        classify_objects,
+        label_objects,
+        read_dem,
+        load_rivers,
+        class_map,
+        flood_map,
+        water_map,
+    )
     from .utils import (
         read_raster,
         save_raster,
@@ -61,6 +74,15 @@ with helpful_import("filter"):
     )
 
 __all__ = [
+    "CLASS_NAMES",
+    "filter_flood_map",
+    "classify_objects",
+    "label_objects",
+    "read_dem",
+    "load_rivers",
+    "class_map",
+    "flood_map",
+    "water_map",
     "morph_smooth",
     "generate_flood_objects",
     "extract_boundary_segments",

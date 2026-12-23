@@ -8,7 +8,7 @@
 |---|---|
 | `fimsens.download` | Search and download Sentinel-1/2/Landsat imagery and DEMs from Google Earth Engine |
 | `fimsens.raw` | Speckle filtering, adaptive tile splitting, bimodal gamma threshold fitting, region growing, and IDW flood classification |
-| `fimsens.filter` | Rule-based commission error filter using object attributes, DEM depressions, and LWSE consistency |
+| `fimsens.filter` | Commission error filter: keeps the water bodies that the river flood can explain, by size, depression storage, water level and river system |
 | `fimsens.grow` | Local Water Surface Elevation (LWSE) estimation from flood boundaries + IDW depth mapping and region-grow extension |
 
 ## Installation
@@ -156,37 +156,21 @@ postProcess("output_valley/flood.tif", "output_valley/flood_clean.tif")
 ### Step 3 — Commission error filtering
 
 ```python
-import numpy as np, rasterio
-from fimsens.filter import (
-    align_rasters, generate_flood_objects, compute_object_attributes,
-    build_reference_layer, add_depression_attributes, ObjectFilter,
-)
+from fimsens.filter import align_rasters, filter_flood_map
 
-# The DEM must be on the grid of the flood map. Use the returned path: it is the
-# original file if the grids already match.
+# Stage 4 needs the DEM on the grid of the flood map. Use the returned path: it is
+# the original file if the grids already match.
 dem = align_rasters("data/dem.tif", "output/flood_clean.tif", "output/dem_aligned.tif")
 
-fim_objs, meta, n = generate_flood_objects("output/flood_clean.tif", "output/fim_objects.tif")
-attrs = compute_object_attributes(fim_objs, meta, dem_path=dem)
-attrs = add_depression_attributes(attrs, fim_objs, dem, pix_area_m2=100)   # 10 m pixels
-
-# Water levels of the large, confirmed objects serve as the reference
-filt = ObjectFilter(attrs)
-filt.rule0_remove_small(50).rule1_identify_large()
-filt.save_large_objects(fim_objs, "output/large_objects.tif", meta)
-ref_df = build_reference_layer("output/large_objects.tif", dem, "output/")
-
-filt2 = ObjectFilter(attrs)
-filt2.rule0_remove_small(50).rule1_identify_large().rule2_depression_water() \
-     .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance(reference_df=ref_df)
-filt2.save_results("output/")
-
-# Keep the objects accepted as water and write the filtered map
-df = filt2.get_results()
-keep = df.loc[df["predict"].isin([1, 2, 5, 7]), "ID"]
-meta.update(dtype="uint8", nodata=255)
-with rasterio.open("output/flood_filtered.tif", "w", **meta) as dst:
-    dst.write(np.isin(fim_objs, keep).astype("uint8"), 1)
+table, info = filter_flood_map(
+    "output/flood_clean.tif", dem, "output/",
+    rivers_path=None,      # river lines, e.g. NHDPlus HR; without them rule 5 is skipped
+    directed=True,         # False if the lines are not drawn downstream (SWORD)
+)
+# -> flood_filtered.tif  the flood, input for Stage 4
+#    water_filtered.tif  the flood and the water held in depressions
+#    flood_classes.tif   the class of every water body
+#    flood_objects.csv   attributes and class of every water body
 ```
 
 ### Step 4 — Flood grow and depth estimation
@@ -219,6 +203,16 @@ idw2Flood1(
     tolerance=0.5,                          # m; see "Connected units" below
     outUnitRaster="output/units.tif",       # optional, to inspect the units
 )
+```
+
+Stage 4 starts from the flood only. To show the depression water in the final extent
+as well, add it back:
+
+```python
+import rasterio
+
+with rasterio.open("output/FloodClass.tif") as flood, rasterio.open("output/water_filtered.tif") as water:
+    extent = (flood.read(1) > 0) | (water.read(1) == 1)
 ```
 
 ---
@@ -460,6 +454,87 @@ they are 0 in the output.
 
 ### Commission Error Filter — `fimsens.filter`
 
+#### `filter_flood_map` — Keep the water that the flood can explain
+
+```python
+filter_flood_map(flood_path, dem_path, output_dir, rivers_path=None, directed=True, smooth=False,
+                 min_boundary=30, k_sigma=3.0, n_std=1.0, level_cut=2.0, river_margin=10000)
+```
+
+Water bodies are 4-connected objects; holes are not filled. Each one leaves at the
+first rule that applies:
+
+| Rule | Question | Class if it applies |
+|---|---|---|
+| 1. Size | Too few boundary pixels to estimate a water level? | marked as small; skips rules 2 and 3 |
+| 2. Storage | Does the water fit in the depression it lies in? | `4` depression water |
+| 3. Seeds | Is it one of the few largest objects left? | `1` seed |
+| 4. Required rise | Would the flood have to rise too far to reach it? | `6` removed |
+| 5. River system | Does it drain to a river without confirmed flood? | `5` other river system |
+| 6. What is left | Large object | `2` flood |
+| | Small object that the flood reaches at its present level | `3` low confidence |
+| | Any other small object | `7` unconfirmed |
+
+`flood_filtered.tif` holds classes 1, 2 and 3; `water_filtered.tif` also holds class 4.
+Classes 5, 6 and 7 are left out of both, but stay in `flood_classes.tif`.
+
+- **Water level** of a boundary: the highest significant peak of its elevations plus `n_std` standard deviations.
+- **Flood level** at an object: interpolated from the water levels along the boundaries of the seeds (one per 200 pixels, 5 nearest, inverse distance squared). Levels that do not follow the fall of the flood along the valley are not used; this removes boundaries that run inside the river channel.
+- **Required rise**: the lowest pass on the way from the seeds to the object, minus the flood level there. At 0 or below, the flood reaches the object as it is.
+- **σ** in rule 4: the standard deviation of the difference between each level and the level interpolated from the others.
+
+| Parameter | Default | Guidance |
+|---|---|---|
+| `flood_path` | — | Flood map, 1 = water, in a projection in metres. For radar, use the map after `postProcess`: speckle breaks up the boundaries and lowers the water levels. |
+| `dem_path` | — | Elevation in metres. It is put on the grid of the flood map. |
+| `rivers_path` | `None` | River lines in any vector format, reaching at least `river_margin` beyond the study area, for example NHDPlus HR (USA) or SWORD (global). `None` skips rule 5. |
+| `directed` | `True` | `True` if the lines are drawn downstream (NHD). `False` for SWORD: all lines that connect then form one river system. |
+| `smooth` | `False` | One opening and one closing before labeling. It also removes narrow water. |
+| `min_boundary` | `30` | Objects with fewer boundary pixels are small. |
+| `k_sigma` | `3.0` | Rule 4 removes objects with a required rise above `k_sigma` × σ. Lower values remove more. |
+| `n_std` | `1.0` | Standard deviations added to the peak for all water levels. `0` uses the peak alone. |
+| `level_cut` | `2.0` | Seed levels farther than this many spreads from the trend along the valley are not used. |
+| `river_margin` | `10000` | Metres beyond the study area within which rivers are followed. Rivers that meet farther away count as separate systems. |
+
+Returns the object table and a dict with `sigma_m`, `max_rise_m` (the limit of rule 4),
+`n_seeds` and `n_levels`. For arrays instead of files, use `label_objects`, `read_dem`,
+`load_rivers`, `classify_objects`, `class_map`, `flood_map` and `water_map`.
+
+### Earlier filter rules
+
+The rules used up to version 1.1.0 remain available for comparison. They remove
+objects by size, water level and distance. Their water levels are now estimated
+differently, so install version 1.1.0 to repeat earlier results exactly.
+
+```python
+import numpy as np, rasterio
+from fimsens.filter import (
+    generate_flood_objects, compute_object_attributes,
+    build_reference_layer, add_depression_attributes, ObjectFilter,
+)
+
+fim_objs, meta, n = generate_flood_objects("output/flood_clean.tif", "output/fim_objects.tif")
+attrs = compute_object_attributes(fim_objs, meta, dem_path=dem)
+attrs = add_depression_attributes(attrs, fim_objs, dem, pix_area_m2=100)   # 10 m pixels
+
+# Water levels of the large, confirmed objects serve as the reference
+filt = ObjectFilter(attrs)
+filt.rule0_remove_small(50).rule1_identify_large()
+filt.save_large_objects(fim_objs, "output/large_objects.tif", meta)
+ref_df = build_reference_layer("output/large_objects.tif", dem, "output/")
+
+filt2 = ObjectFilter(attrs)
+filt2.rule0_remove_small(50).rule1_identify_large().rule2_depression_water() \
+     .rule3_filter_by_delta_lwse(ref_df).rule4_filter_by_distance(reference_df=ref_df)
+filt2.save_results("output/")
+
+df = filt2.get_results()
+keep = df.loc[df["predict"].isin([1, 2, 5, 7]), "ID"]
+meta.update(dtype="uint8", nodata=255)
+with rasterio.open("output/flood_filtered.tif", "w", **meta) as dst:
+    dst.write(np.isin(fim_objs, keep).astype("uint8"), 1)
+```
+
 #### `generate_flood_objects` — Object labeling
 
 ```python
@@ -507,7 +582,7 @@ filt.rule2_depression_water()
 
 No tunable parameters. Classifies objects as depression water (predict=2) if they occupy a DEM pit (`has_pit=1`) and their estimated water volume fits within the depression volume (`depth_vol < depre_vol`). Requires `add_depression_attributes()` to have been run first.
 
-**Water levels in Stage 3** (`compute_object_attributes`, `build_reference_layer`)
+**Water levels** (`compute_object_attributes`, `build_reference_layer`)
 
 | Parameter | Default | Guidance |
 |---|---|---|
